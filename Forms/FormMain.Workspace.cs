@@ -8,6 +8,7 @@ namespace League;
 public partial class FormMain
 {
     private HomeView? _home;
+    private string? _cachedProfile;
     private JournalView? _journal;
     private Panel? _rail;
     private bool _compact;
@@ -43,9 +44,33 @@ public partial class FormMain
             BackColor=Surface,ForeColor=Ink,Text="此页面暂时无法显示。其他功能仍可使用，请打开右上角的诊断窗口。" });
     }
     private bool _career;
+    private AssistantView? _assistant;
+    internal bool SaveCoachPlan(IReadOnlyList<Game> source, PracticePlan plan)
+    {
+        if (_archive == null || _dashboard?.SelectedProfile is not { } profile ||
+            !ReferenceEquals(_dashboard.Selection.Games,source)) return false;
+        try
+        {
+            _archive.Write(profile,goals:_archive.Training(profile.Key).Adopt(plan));
+            RefreshHome();
+            return true;
+        }
+        catch (Exception ex) { Infrastructure.AppEvents.Failed("coach.save",ex); return false; }
+    }
     private readonly Dictionary<string,RailButton> _routes = new();
     private readonly System.Windows.Forms.Timer _midnight = new() { Interval = 60000 };
     private DateTime _homeDate = DateTime.Today;
+    private readonly Infrastructure.MemoryWatch _memory=new();
+    private int _idleMinutes;
+
+    private void ReleaseHidden()
+    {
+        Globals.resLoading.TrimIconMemory();
+        int active=imageTabControl1.SelectedIndex;
+        if(active!=4) _home?.Release();
+        if(active!=5 && _journal!=null) _journal.Release();
+        if(active!=6) _assistant?.Release();
+    }
 
     private void BuildWorkspace()
     {
@@ -87,6 +112,7 @@ public partial class FormMain
         Link("draft","智能选人",6);
         Link("data","数据中心",3);
         Link("growth","成长中心",14);
+        Link("assistant","战绩助手",8);
         Link("heroes","英雄图鉴",7);
         Link("skins","皮肤收藏",9);
         Link("review","复盘中心",12);
@@ -100,7 +126,7 @@ public partial class FormMain
             int i = 0;
             foreach (var b in _routes.Values)
             {
-                if (++i == 11) y = Math.Max(y+Px(8),rail.Height-2*height-Px(8));
+                if (++i == _routes.Count-1) y = Math.Max(y+Px(8),rail.Height-2*height-Px(8));
                 b.SetBounds(0,y,rail.ClientSize.Width,height);
                 y += height;
             }
@@ -119,10 +145,16 @@ public partial class FormMain
             catch (Exception e) { _home = null; PageFailure(page,e); }
             imageTabControl1.TabPages.Add(page);
             imageTabControl1.TabPages.Add(new TabPage("复盘中心") { Padding=Padding.Empty });
+            imageTabControl1.TabPages.Add(new TabPage("战绩助手") { Padding=Padding.Empty });
             _dashboard.SelectionChanged += RefreshHome;
             AppearanceChanged += RefreshHome;
             _midnight.Tick += (_,_) =>
             {
+                if (_memory.Sample() || WindowState==FormWindowState.Minimized || ++_idleMinutes>=5)
+                {
+                    ReleaseHidden();
+                    _idleMinutes=0;
+                }
                 if (_homeDate == DateTime.Today) return;
                 _homeDate = DateTime.Today;
                 RefreshHome();
@@ -142,11 +174,36 @@ public partial class FormMain
             0 => "history",1 => "players",2 => "settings",
             3 => _dashboard?.Section switch { 1 => "review", 4 => "people", _ => "data" },
             5 => "review",
+            6 => "assistant",
             _ => _career ? "growth" : "home"
         };
         foreach (var (key,b) in _routes) b.SelectRoute(key == id);
         if (_dashboard == null || _archive == null) return;
         var selected = imageTabControl1.SelectedIndex;
+        if (_cachedProfile!=_dashboard.SelectedProfile?.Key)
+        {
+            _cachedProfile=_dashboard.SelectedProfile?.Key;
+            if (selected!=4 && _home!=null)
+            {
+                _home.Release();
+            }
+            if (selected!=5) _journal?.Present(null,ArchiveData.Empty);
+        }
+        if (imageTabControl1.TabPages.Count > 6)
+        {
+            var page = imageTabControl1.TabPages[6];
+            try
+            {
+                if (selected == 6 && _assistant == null && page.Controls.Count == 0)
+                {
+                    _assistant = new AssistantView(this,_archive);
+                    page.Controls.Add(new ElementHost { Dock=DockStyle.Fill, Child=_assistant });
+                }
+                if (selected == 6) _assistant?.Present(_dashboard.SelectedProfile,_dashboard.Selection);
+                else _assistant?.LeavePage(_dashboard.SelectedProfile);
+            }
+            catch (Exception e) { _assistant = null; PageFailure(page,e); }
+        }
         if (selected == 4)
         {
             try { _home?.Present(_dashboard.SelectedProfile,_dashboard.Selection,_career); }
@@ -175,6 +232,12 @@ public partial class FormMain
         }
     }
 
+    internal void OpenJournal(string search)
+    {
+        Route("journal");
+        _journal?.SearchScope(search);
+    }
+
     private void Route(string id)
     {
         try { Navigate(id); }
@@ -187,6 +250,7 @@ public partial class FormMain
 
     private void Navigate(string id)
     {
+        int previous=imageTabControl1.SelectedIndex;
         switch (id)
         {
             case "home": case "growth": case "switch":
@@ -203,15 +267,17 @@ public partial class FormMain
             case "history": imageTabControl1.SelectedIndex = 0; break;
             case "players": imageTabControl1.SelectedIndex = 1; break;
             case "settings": imageTabControl1.SelectedIndex = 2; break;
+            case "assistant": imageTabControl1.SelectedIndex = imageTabControl1.TabPages.Count > 6 ? 6 : 3; return;
             case "draft": ShowDraft(); return;
             case "heroes": case "skins": ShowCollection(id == "skins"); return;
+            case "ability": case "coach": OpenLab(id);return;
             case "about": ShowAbout(); return;
             default:
                 imageTabControl1.SelectedIndex = 3;
                 _dashboard?.Jump(id switch { "tools" => 1, "people" => 4, _ => 0 });
                 break;
         }
-        RefreshHome();
+        if (previous==imageTabControl1.SelectedIndex) RefreshHome();
     }
 
     private void ShowAbout()
@@ -222,7 +288,7 @@ public partial class FormMain
         ThemeDrawing.Caption(form,NightMode);
         using var title = new Font(Font.FontFamily,17,FontStyle.Bold);
         form.Controls.Add(new Label { Location = new Point(Px(26),Px(24)),AutoSize = true,Font = title,ForeColor = Accent,
-            Text = $"联盟视界    v{Models.VersionInfo.GetLocalVersion()}" });
+            Text = $"联盟视界    v{Models.VersionInfo.DisplayVersion}" });
         form.Controls.Add(new Label { Bounds = new Rectangle(Px(28),Px(80),Px(400),Px(100)),
             Text = $"Windows 桌面版    ·    .NET {Environment.Version}\r\n\r\n个人战绩、智能选人、训练目标及时间线复盘。\r\n档案和私人备注保存在本机。安装更新前需要确认。" });
         var done = new Button { FlatStyle = FlatStyle.Flat,ForeColor = Accent,BackColor = Paper,Text = "关闭",
@@ -286,6 +352,9 @@ public partial class FormMain
         var health = Caption("诊断","运行诊断",Diagnostics);
         health.Width = Px(65);
         _routeNames.SetToolTip(health,"档案校验、备份与运行状态");
+        _searchButton = Caption($"搜索  Ctrl+{Shortcut}","全局搜索",PaletteSearch);
+        _searchButton.Width=Px(125);
+        RegisterSearch();
         _fold = Caption("«","折叠导航",() => RailSize(!_compact));
         _fold.Name = "ToggleRail";
         SizeChanged += (_,_) => zoom.Text = WindowState == FormWindowState.Maximized ? "❐" : "□";

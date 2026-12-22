@@ -22,10 +22,13 @@ internal sealed partial class Dashboard : UserControl
     private readonly YearBook annual = new();
     private readonly Button sync;
     private Game? latestReport;
+    private PostGameTarget? pendingReport;
+    private bool reportDelayed;
     private bool updating;
     private bool favoritesOnly;
     internal Profile? SelectedProfile => profile;
     internal ArchiveData Selection => data;
+    internal void FindPlayer(string name) { Jump(4); search.Text=name; }
     internal int Section => tabs.SelectedIndex;
     internal void Jump(int index) { tabs.SelectedIndex = index; }
     internal event Action? SelectionChanged;
@@ -96,18 +99,19 @@ internal sealed partial class Dashboard : UserControl
         Columns(duos, ("搭档",158),("确认组队",95),("胜率",82),("较确认单排",117),("共同出场最多",224),("最近合作",150));
         Columns(people, ("玩家",145),("标记",114),("同队胜/负",102),("对手胜/负",102),("最近相遇",136),("私人备注",340));
         Columns(lineup, ("当前阵容与选人分析 · 双击查看详情",1020));
-        Page("概览与趋势", chart);
+        Page("概览与趋势", chart, Bar(Command("能力分析",()=>host.OpenLab("ability")),Command("私人教练",()=>host.OpenLab("coach")),Command("档案管理",host.StorageTools)));
         Page("对局与复盘", matches, Bar(Command("复盘 / 录像", OpenMatch), Command("多局教练", () => Coach.Show(host, data.Games)),
             Command("收藏 / 移除", ToggleFavorite), Command("收藏 / 全部", () => { favoritesOnly = !favoritesOnly; Render(); }), Command("分享筛选战绩", () => Share(games, "近期战绩"))));
-        Page("英雄表现", heroes);
-        Page("双排搭档", duos, Bar(new Label { AutoSize = true, Text = "仅统计明确组队的单双排。队伍字段缺失时不推测组队关系。" }));
+        Page("英雄表现", heroes,Bar(Command("英雄生涯",()=>host.OpenLab("hero",Selected(heroes) is int id ? id : 0))));
+        heroes.DoubleClick+=(_,_)=>host.OpenLab("hero",Selected(heroes) is int id ? id : 0);
+        Page("双排搭档", duos, Bar(Command("社交分析",()=>host.OpenLab("social")), new Label { AutoSize = true, Text = "仅统计明确组队的单双排。队伍字段缺失时不推测组队关系。" }));
         Page("相遇与备注", people, Bar(search, Command("查看 / 编辑", EditPerson), Command("黑名单", () => search.Text = "避免组队"), Command("全部", () => search.Clear())));
         BuildCareer();
-        Page("当前阵容", lineup, Bar(Command("智能选人", host.ShowDraft), Command("刷新阵容", Teams), Command("战绩悬浮窗", ConfigureOverlay)));
+        Page("当前阵容", lineup, Bar(Command("智能选人", host.ShowDraft), Command("实战助手", host.ShowBattleIntel), Command("刷新阵容", Teams), Command("战绩悬浮窗", ConfigureOverlay)));
         sync = Command("更新近期", () => Sync(false));
         older = Command("补齐历史", () => Sync(true));
         clearProfile = Command("清除档案", Forget);
-        Disposed += (_, _) => syncing?.Cancel();
+        Disposed += (_, _) => { background?.Cancel(); syncing?.Cancel(); };
         sync.EnabledChanged += (_,_) => Palette();
         foreach (var action in new[] { sync, older, clearProfile }) action.Paint += (_,e) =>
         {
@@ -135,8 +139,17 @@ internal sealed partial class Dashboard : UserControl
         Controls.Add(hint);
         hint.Click += (_,_) =>
         {
-            if (hint.Cursor == Cursors.Hand && latestReport != null && profile != null && host.Live(profile))
-                Review.Show(host, latestReport, data.Games, true, db, profile);
+            if (reportDelayed && pendingReport != null && syncing == null && profile != null && host.Live(profile))
+            {
+                Sync(false);
+                return;
+            }
+            if (hint.Cursor == Cursors.Hand && latestReport is { } game && profile != null && host.Live(profile))
+            {
+                latestReport = null;
+                Render();
+                Review.Show(host, game, data.Games, true, db, profile);
+            }
         };
         matches.DoubleClick += (_, _) => OpenMatch();
         people.DoubleClick += (_, _) => EditPerson();
@@ -181,6 +194,29 @@ internal sealed partial class Dashboard : UserControl
         career?.Palette(dark);
     }
 
+    private CancellationTokenSource? background;
+    internal Task Completion { get; private set; }=Task.CompletedTask;
+    private async Task CompleteProfile(Profile p)
+    {
+        using var operation=background=new CancellationTokenSource();
+        bool Current()=> !operation.IsCancellationRequested && !IsDisposed && !Disposing && ReferenceEquals(profile,p);
+        try
+        {
+            var loaded=await Task.Run(()=>db.Load(p.Key,operation.Token),operation.Token);
+            if (!Current() || !data.Partial) return;
+            var updated=Archive.FinishView(loaded,data);
+            host.UpdateLive(p,updated);
+            Receive(p,updated);
+        }
+        catch(OperationCanceledException) when(operation.IsCancellationRequested) { }
+        catch(Exception ex)
+        {
+            Infrastructure.AppEvents.Failed("profile.complete",ex);
+            if(Current()) hint.Text="完整档案载入失败，目前仅显示近期对局。重新选择账号可重试。";
+        }
+        finally { if(ReferenceEquals(background,operation)) background=null; }
+    }
+
     public void Switch(Profile? next)
     {
         accounts.Items.Clear();
@@ -197,6 +233,7 @@ internal sealed partial class Dashboard : UserControl
 
     private void SelectProfile(Profile? p)
     {
+        background?.Cancel();
         syncing?.Cancel();
         career?.Reset();
         annual.ShowYear(DateTime.Today.Year, [], "", "");
@@ -207,11 +244,13 @@ internal sealed partial class Dashboard : UserControl
         syncMessage = null;
         search.Clear();
         latestReport = null;
+        pendingReport = null;
+        reportDelayed = false;
         profile = p;
         favoritesOnly = false;
         try
         {
-            data = p == null ? ArchiveData.Empty : db.Load(p.Key);
+            data = p == null ? ArchiveData.Empty : db.FirstView(p.Key);
             point = p == null ? new() : db.SyncPoint(p.Key);
         }
         catch (Exception)
@@ -225,6 +264,7 @@ internal sealed partial class Dashboard : UserControl
         }
         Modes();
         Render();
+        Completion=data.Partial && p!=null ? CompleteProfile(p) : Task.CompletedTask;
         SelectionChanged?.Invoke();
     }
 
@@ -232,8 +272,14 @@ internal sealed partial class Dashboard : UserControl
     {
         if (profile?.Key != p.Key) return;
         data = current;
+        if (pendingReport?.Find(data.Games) is { } found && host.Live(p))
+        {
+            latestReport = found;
+            pendingReport = null;
+            reportDelayed = false;
+        }
         Modes();
-        Render();
+        if (Visible) Render();
         SelectionChanged?.Invoke();
     }
 
@@ -268,6 +314,7 @@ internal sealed partial class Dashboard : UserControl
             "清除档案", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         try { db.Clear(p.Key); }
         catch (Exception) { hint.Text = "未能清除档案，请检查数据库文件权限。"; return; }
+        host.CloseDraftSimulator();
         host.UpdateLive(p, ArchiveData.Empty);
         Switch(host.Live(p) ? p : db.Accounts().FirstOrDefault());
     }
@@ -320,9 +367,8 @@ internal sealed partial class Dashboard : UserControl
             from.Value.Date > to.Value.Date ? "开始日期不能晚于结束日期。" :
             $"本地 {data.Games.Count} 场  ·  筛选 {games.Count} 场  ·  MVP 为获胜队唯一最高 KDA  ·  " +
             (data.Layout.Enabled ? "按住 " + data.Layout.Shortcut + " 查看战绩" : "在「当前阵容」开启悬浮窗");
-        if (latestReport != null)
-            hint.Text = $"新战报   ·   {latestReport.Hero}    {Review.Summary(latestReport, data.Games).Split('\n')[0].Trim()}     ›    点击查看复盘";
-        hint.Cursor = latestReport == null ? Cursors.Default : Cursors.Hand;
+        if(data.Partial) hint.Text="正在载入完整档案，当前仅展示近期对局…";
+        hint.Cursor = Cursors.Default;
         switch (tabs.SelectedIndex)
         {
             case 0:
@@ -345,7 +391,7 @@ internal sealed partial class Dashboard : UserControl
             case 2:
                 heroes.Items.Clear();
                 foreach (var h in games.GroupBy(g => g.Hero).OrderByDescending(h => h.Average(g => g.Win ? 1d : 0)).ThenByDescending(h => h.Count()))
-                    Row(heroes, null, h.Key, $"{h.Count()}", $"{h.Average(g => g.Win ? 1d : 0):P0}", $"{h.Average(g => g.Kda):F1}",
+                    Row(heroes, h.First().ChampionId, h.Key, $"{h.Count()}", $"{h.Average(g => g.Win ? 1d : 0):P0}", $"{h.Average(g => g.Kda):F1}",
                         h.Average(g => g.Participation)?.ToString("P0") ?? "—", h.Average(g => g.CsMin)?.ToString("F1") ?? "—",
                         $"{h.Average(Scouting.Single):F0}");
                 break;
@@ -354,7 +400,17 @@ internal sealed partial class Dashboard : UserControl
             case 5: RenderCareer(source); break;
             case 6: Teams(); break;
         }
-        if (syncMessage != null && (inCareer || syncing != null))
+        if (syncing == null && latestReport != null)
+        {
+            hint.Text = $"新战报   ·   {latestReport.Hero}    {TrainingResult(latestReport)}    ›    点击查看复盘";
+            hint.Cursor = Cursors.Hand;
+        }
+        else if (syncing == null && pendingReport != null)
+        {
+            hint.Text = reportDelayed ? "结算尚未到达    ·    点击补查近期战绩" : "正在等待本局结算…";
+            if (reportDelayed) hint.Cursor = Cursors.Hand;
+        }
+        else if (syncMessage != null && (inCareer || syncing != null))
         {
             hint.Text = syncMessage;
             hint.Cursor = Cursors.Default;
@@ -379,13 +435,44 @@ internal sealed partial class Dashboard : UserControl
         if (Selected(matches) is Game g) Review.Show(host, g, data.Games, profile != null && host.Live(profile), db, profile);
         else hint.Text = "请先选中一场对局。";
     }
-    public void ReportReady(Game latest)
+    private string TrainingResult(Game game)
     {
-        if (profile != null && host.Live(profile))
+        if(profile!=null)
         {
-            latestReport = latest;
-            Render();
+            try
+            {
+                string outcome=Trainer.CheckGame(game,db.Training(profile.Key));
+                if(outcome.Length>0)return outcome;
+            }
+            catch(Exception ex){Infrastructure.AppEvents.Failed("coach.result",ex);}
         }
+        return Review.Summary(game,data.Games).Split('\n')[0].Trim();
+    }
+
+    internal void CancelReport()
+    {
+        if (pendingReport == null) return;
+        pendingReport = null;
+        reportDelayed = false;
+        Render();
+    }
+
+    internal void AwaitReport(PostGameTarget target)
+    {
+        if (profile == null || !host.Live(profile)) return;
+        latestReport = null;
+        reportDelayed = false;
+        pendingReport = target;
+        Render();
+    }
+
+    internal void FinishReport(PostGameTarget target, Game? game)
+    {
+        if (profile == null || !host.Live(profile) || pendingReport != target) return;
+        latestReport = game;
+        reportDelayed = game == null;
+        if (game != null) pendingReport = null;
+        Render();
     }
 
     private static IEnumerable<IGrouping<string, (Game G, Peer P)>> Parties(IEnumerable<Game> items) =>

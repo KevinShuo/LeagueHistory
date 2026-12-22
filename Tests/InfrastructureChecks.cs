@@ -57,6 +57,11 @@ internal static class InfrastructureChecks
                 return hash;
             }
             var version = typeof(FormMain).Assembly.GetName().Version!;
+            Check(Models.VersionInfo.GetLocalVersion() == version.ToString(3) &&
+                Models.VersionInfo.DisplayVersion.StartsWith(version.ToString(3),StringComparison.Ordinal),
+                "update version and about window use the built assembly");
+            Check(Models.VersionInfo.IsUpgrade(Version.Parse(version.ToString(3))) == Models.VersionInfo.DisplayVersion.Contains('-')
+                && !Models.VersionInfo.IsUpgrade(new Version(0,0,1)), "stable release can replace a preview with the same version");
             using var bad = new MemoryStream();
             using (var zip = new ZipArchive(bad,ZipArchiveMode.Create,true))
             {
@@ -68,6 +73,12 @@ internal static class InfrastructureChecks
             if (Environment.GetEnvironmentVariable("LEAGUE_TEST_PACKAGE") is string file)
             {
                 using var package = File.OpenRead(file);
+                if (Environment.GetEnvironmentVariable("LEAGUE_TEST_SIGNED") == "1")
+                {
+                    var signature = File.ReadAllText(file+".sig");
+                    Check(Publisher.Verify(Publisher.Key,signature,version,Digest(package)),
+                        "signed package verified by the embedded publisher key");
+                }
                 Check(Invalid(() => store.Stage(package,digest,version)),"package hash mismatch");
                 var staged = store.Stage(package,Digest(package),version);
                 var path = Path.Combine(dir.FullName,"active-release.json");

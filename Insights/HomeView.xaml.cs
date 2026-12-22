@@ -34,6 +34,7 @@ internal sealed class HomeModel
     };
     public string SwitchTitle { get; }
     public string Favorite { get; }
+    public string PlanSummary { get; }
     public bool CanEdit { get; }
     public string Empty => Games.Length > 0 ? "" : "同步战绩后可在这里打开单局复盘。离线时可在数据中心选择已有档案。";
     public Overview[] Metrics { get; }
@@ -48,7 +49,9 @@ internal sealed class HomeModel
     public bool CanShare => Report.Games.Length != 0;
     public RankPoint[] Ranks { get; }
 
-    public HomeModel(Profile? p, ArchiveData data, Goals goals, bool career, bool dark, int period, bool live)
+    internal static readonly string[] Cards=["今日战绩","近期胜率","场均 KDA","本周对局","参团率","分均补刀","分均视野","伤害占比"];
+    public string Focus {get;}
+    public HomeModel(Profile? p, ArchiveData data, Goals goals, bool career, bool dark, int period, bool live,string[]? cards=null)
     {
         var today = DateTime.Today;
         var list = data.Games;
@@ -58,6 +61,7 @@ internal sealed class HomeModel
         Title = career ? "成长中心" : "首页概览";
         Context = $"{today:yyyy.MM.dd}    /    " + (live ? "已连接客户端" : p != null ? "本地档案" : "联盟视界");
         Account = p?.Label ?? "等待连接客户端";
+        if(data.Partial) Context+="    ·    正在载入完整档案";
         CanEdit = p != null;
         Rank = data.Ranks.Where(r => r.Queue == 420).MaxBy(r => r.At)?.Label ?? data.Ranks.MaxBy(r => r.At)?.Label
             ?? (p == null ? "登录英雄联盟后自动同步对局和段位" : "暂无段位记录");
@@ -66,12 +70,26 @@ internal sealed class HomeModel
         var hero = recent.GroupBy(g => g.Hero).MaxBy(g => g.Count());
         Favorite = hero == null ? "按周一至周日统计，缺失项显示为 —" :
             $"近期常用    {hero.Key}   ·   {hero.Count()} 场   ·   {hero.Average(x => x.Win ? 1d : 0):P0} 胜率";
-        Metrics = [
+        Overview Stat(string title,Func<Game,double?> read,bool percent=false)
+        {
+            var values=recent.Select(read).OfType<double>().ToArray();
+            var text=values.Length==0?"—":values.Average().ToString(percent?"P1":"0.00");
+            return new(title,text,$"近期有效  {values.Length} 场");
+        }
+        Overview[] available = [
             new("今日战绩",$"{daily.Wins} 胜  {daily.Games.Length-daily.Wins} 负",$"游戏时长  {daily.Games.Sum(g => g.Seconds)/60} 分钟"),
             new("近期胜率",recent.Length == 0 ? "—" : $"{recent.Average(x => x.Win ? 1d : 0):P0}",$"最近 {recent.Length} 场"),
             new("场均 KDA",recent.Average(g => (double?)g.Kda)?.ToString("F2") ?? "—",$"近期 MVP  {recent.Count(g => g.Mvp)} 次"),
-            new("本周对局",$"{weekly.Games.Length} 场",$"最高连胜  {weekly.Run(true)} 场")];
+            new("本周对局",$"{weekly.Games.Length} 场",$"最高连胜  {weekly.Run(true)} 场"),
+            Stat("参团率",g=>g.Participation,true),Stat("分均补刀",g=>g.CsMin),
+            Stat("分均视野",g=>g.VisionMin),Stat("伤害占比",g=>g.DamageShare,true)];
+        var picks=(cards??[]).Where(Cards.Contains).Distinct().Take(4).ToArray();
+        Metrics=picks.Length==0 ? available[..4] : picks.Select(title=>available.First(m=>m.Label==title)).ToArray();
+        string latest=list.FirstOrDefault() is {} match ? Trainer.CheckGame(match,goals):"";
+        Focus=latest.Length>0 ? "上局训练    "+latest : goals.Active.FirstOrDefault(p=>p.Until>DateTime.Now) is {} plan ?
+            $"当前目标    {plan.Role}   ·   {plan.Objective}" : "从近期表现中选择一个训练重点";
         Lines = Growth.Progress(weekly.Games,goals);
+        PlanSummary = goals.Active.FirstOrDefault()?.Describe(list,DateTime.Now) ?? "选择分路与英雄，制定本周计划  ›";
         Games = recent.Take(5).Select(g => new ResultRow(g,dark)).ToArray();
         Roles = Growth.Efficiency(Report).DefaultIfEmpty("暂无排位对局").ToArray();
         Ranks = data.Ranks.OrderBy(r => r.At).Where(r => r.At.Date >= Report.Start && r.At.Date <= today).ToArray();
@@ -128,15 +146,21 @@ internal partial class HomeView : System.Windows.Controls.UserControl
         try { goals = p == null ? new() : db.Training(p.Key); }
         catch (Exception e) { goals = new(); profile = null; Infrastructure.AppEvents.Failed("goals.read",e); }
         bool dark = host.NightMode;
-        void Tint(string key,Color color) => Resources[key] = new Media.SolidColorBrush(Media.Color.FromRgb(color.R,color.G,color.B));
-        Tint("Gold",dark ? ThemeDrawing.Gold : ThemeDrawing.Bronze);
-        Tint("Base",ThemeDrawing.Background(dark));
-        Tint("Surface",ThemeDrawing.Card(dark));
-        Tint("Line",ThemeDrawing.Line(dark));
-        Tint("HintBrush",ThemeDrawing.Hint(dark));
-        Tint("Text",ThemeDrawing.Text(dark));
-        DataContext = new HomeModel(profile,data,goals,growth,dark,period,p != null && host.Live(p));
-        Recent.Visibility = growth ? W.Visibility.Collapsed : W.Visibility.Visible;
+        ThemeDrawing.ApplyResources(this, dark);
+        DataContext = new HomeModel(profile,data,goals,growth,dark,period,p != null && host.Live(p),config.HomeCards);
+        var order=FormMain.ModulesFor(config.HomeModules);
+        int pos=1;
+        foreach (var name in order)
+        {
+            W.UIElement item=name.TrimStart('-') switch { "banner"=>Banner,"metrics"=>MetricTiles,_=>Recent };
+            if (Modules.Children.IndexOf(item)!=pos)
+            {
+                Modules.Children.Remove(item);
+                Modules.Children.Insert(pos,item);
+            }
+            pos++;
+            item.Visibility=(growth ? item!=Recent : !name.StartsWith('-')) ? W.Visibility.Visible : W.Visibility.Collapsed;
+        }
         Career.Visibility = growth ? W.Visibility.Visible : W.Visibility.Collapsed;
         foreach (var b in Periods.Children.OfType<ButtonBase>().Where(b => b.Tag != null))
             b.BorderBrush = (Media.Brush)Resources[b.Tag.ToString() == period.ToString() ? "Gold" : "Line"];
@@ -146,9 +170,24 @@ internal partial class HomeView : System.Windows.Controls.UserControl
             Scroller.ScrollToTop();
             Animate();
         }
-        int id = p != null && host.Live(p) ? host.CurrentBackground(data) : 0;
+        int id = config.LocalArtwork ? -1 : p != null && host.Live(p) ? host.CurrentBackground(data) : 0;
+        if (id==-1 && art!=-1)
+        {
+            try { Splash.Source=Decode(File.ReadAllBytes(FormMain.ArtFile)); art=-1; }
+            catch (Exception ex) { Infrastructure.AppEvents.Failed("home.background",ex); id=0; }
+        }
         if (id != art) { art = id; Splash.Source = null; if (id > 0) _ = LoadArt(id); }
     }
+
+    internal void Release()
+    {
+        ResetArt();
+        DataContext=null;
+        data=ArchiveData.Empty;
+        Curve.Children.Clear();
+    }
+
+    internal void ResetArt() { art=int.MinValue; Splash.Source=null; }
 
     private static Imaging.BitmapImage Decode(byte[] bytes)
     {
@@ -179,6 +218,15 @@ internal partial class HomeView : System.Windows.Controls.UserControl
     }
 
     private void Navigate(object sender,W.RoutedEventArgs e) => navigate((string)((ButtonBase)sender).Tag);
+    private void ConfigureCards(object sender,W.RoutedEventArgs e)=>host.CustomizeHome();
+    private void OpenMetric(object sender,W.RoutedEventArgs e)
+    {
+        if(sender is not W.FrameworkElement { DataContext:Overview item })return;
+        if(item.Label=="今日战绩")host.OpenJournal(DateTime.Today.ToString("yyyy-MM-dd"));
+        else if(item.Label=="本周对局"){period=1;navigate("growth");}
+        else if(item.Label is "近期胜率" or "场均 KDA")host.OpenJournal("最近20场");
+        else host.OpenLab("ability");
+    }
     private void OpenGame(object sender,W.RoutedEventArgs e)
     {
         if (((ButtonBase)sender).DataContext is ResultRow row)
@@ -227,7 +275,8 @@ internal partial class HomeView : System.Windows.Controls.UserControl
         if (form.ShowDialog(host) != DialogResult.OK || p != profile) return;
         try
         {
-            db.Write(p, goals: new((int)games.Value,(double)deaths.Value,(double)cs.Value,(int)kp.Value,date.Value.Date,goals.Favorites));
+            db.Write(p, goals: db.Training(p.Key) with { Games = (int)games.Value, Deaths = (double)deaths.Value,
+                Farm = (double)cs.Value, Participation = (int)kp.Value, Season = date.Value.Date });
             Present(profile,data,career);
         }
         catch (Exception ex) { Infrastructure.AppEvents.Failed("goals.save",ex); League.Controls.Notice.Show(host,"保存失败，请检查档案目录。"); }
@@ -251,8 +300,10 @@ internal partial class HomeView : System.Windows.Controls.UserControl
                 double y = 88 - (row.Points-min)*76d/range;
                 if (previous is W.Point old && last == row.At.Date.AddDays(-1))
                     Curve.Children.Add(new W.Shapes.Line { Stroke = brush, StrokeThickness = 2, X1 = old.X, Y1 = old.Y, X2 = x,Y2 = y });
-                Curve.Children.Add(new W.Shapes.Ellipse { Fill = brush, Width = 7, Height = 7, Margin = new W.Thickness(x-3,y-3,0,0),
-                    ToolTip = $"{row.At:d}  {row.Label}" });
+                var dot=new W.Shapes.Ellipse { Fill=brush,Width=10,Height=10,Margin=new W.Thickness(x-5,y-5,0,0),
+                    Cursor=W.Input.Cursors.Hand,ToolTip=$"{row.At:d}  {row.Label}   ·   查看当日对局" };
+                dot.MouseLeftButtonUp+=(_,_)=>host.OpenJournal($"{row.At:yyyy-MM-dd} {Models.GameMod.GetModeName(row.Queue)}");
+                Curve.Children.Add(dot);
                 previous = new(x,y);
                 last = row.At.Date;
             }

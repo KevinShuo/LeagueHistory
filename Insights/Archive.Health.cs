@@ -24,6 +24,12 @@ internal sealed partial class Archive
         if (!Equals(cmd.ExecuteScalar(),"ok")) return false;
         cmd.CommandText = "PRAGMA user_version";
         if (Convert.ToInt64(cmd.ExecuteScalar()) != 1) return false;
+        cmd.CommandText="SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feature_schema'";
+        if(cmd.ExecuteScalar()!=null)
+        {
+            cmd.CommandText="SELECT version FROM feature_schema WHERE name='workspace'";
+            if(Convert.ToInt64(cmd.ExecuteScalar())>2)return false;
+        }
         cmd.CommandText = "SELECT owner,kind,id,payload FROM records LIMIT 0";
         cmd.ExecuteScalar();
         return true;
@@ -43,13 +49,21 @@ internal sealed partial class Archive
         }
     }
 
-    internal static void Restore(string root)
+    internal static void Restore(string root, string? external = null)
     {
         lock (BackupLock)
         {
-            if (!CheckFile(root,true)) throw new InvalidDataException("备份不可用");
-            using var source = Existing(root,true);
+            using var source = external == null ? Existing(root,true) :
+                new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=external,Pooling=false,Mode=SqliteOpenMode.ReadOnly }.ToString());
+            if (external != null) source.Open();
+            try
+            {
+                if (!Valid(source)) throw new InvalidDataException("备份不可用");
+            }
+            catch(SqliteException ex) { throw new InvalidDataException("备份不可用",ex); }
             string path = Path.Combine(root,"matches.db");
+            if (external != null && Path.GetFullPath(path).Equals(Path.GetFullPath(external),StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("请选择独立的备份文件");
             if (File.Exists(path))
             {
                 try
@@ -58,6 +72,12 @@ internal sealed partial class Archive
                     using var query = existing.CreateCommand();
                     query.CommandText = "PRAGMA user_version";
                     if (Convert.ToInt64(query.ExecuteScalar()) > 1) throw new InvalidDataException("请使用新版程序");
+                    query.CommandText="SELECT 1 FROM sqlite_schema WHERE name='feature_schema' AND type='table'";
+                    if(query.ExecuteScalar()!=null)
+                    {
+                        query.CommandText="SELECT version FROM feature_schema WHERE name='workspace'";
+                        if(Convert.ToInt64(query.ExecuteScalar())>2) throw new InvalidDataException("请使用新版程序");
+                    }
                 }
                 catch (SqliteException e) when (e.SqliteErrorCode is 11 or 26)
                 {
@@ -67,10 +87,12 @@ internal sealed partial class Archive
             var stage = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
+                // A selected file supplies typed records, never executable SQLite schema.
+                if(external!=null) new Archive(root,Path.GetFileName(stage)).ImportRows(source,true);
                 using (var target = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=stage, Pooling=false }.ToString()))
                 {
                     target.Open();
-                    source.BackupDatabase(target);
+                    if(external==null)source.BackupDatabase(target);
                     if (!Valid(target)) throw new InvalidDataException("恢复校验失败");
                 }
                 if (File.Exists(path+"-wal") || File.Exists(path+"-journal") || File.Exists(path+"-shm"))

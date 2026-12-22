@@ -42,16 +42,17 @@
   </Style>
  </UserControl.Resources>
  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="Scroller">
-  <StackPanel Margin="24,16,24,22" MaxWidth="1540">
+  <StackPanel x:Name="Modules" Margin="24,16,24,22" MaxWidth="1540">
    <DockPanel Margin="0,0,0,16">
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Content="个性化" Click="ConfigureCards" Margin="0,0,10,0"/>
      <Button Content="生涯档案" Click="Navigate" Tag="career" Margin="0,0,10,0"/>
      <Button Content="查看档案" Click="Navigate" Tag="accounts" Margin="0,0,10,0"/>
      <Button Content="智能选人" Click="Navigate" Tag="draft" Foreground="White" Background="#885F28" BorderBrush="#B18748"/>
     </StackPanel>
     <TextBlock Text="{Binding Title}" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
    </DockPanel>
-   <Border CornerRadius="7" ClipToBounds="True" BorderThickness="1" BorderBrush="#605136" Background="#101F2E">
+   <Border x:Name="Banner" CornerRadius="7" ClipToBounds="True" BorderThickness="1" BorderBrush="#605136" Background="#101F2E">
     <Grid Height="174">
      <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
       <GradientStop Color="#1A3548"/><GradientStop Color="#0D1A29" Offset=".68"/><GradientStop Color="#303334" Offset="1"/>
@@ -83,21 +84,27 @@
      </StackPanel>
     </Grid>
    </Border>
-   <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,14,-12,14">
+   <ItemsControl x:Name="MetricTiles" ItemsSource="{Binding Metrics}" Margin="0,14,-12,14">
     <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
     <ItemsControl.ItemTemplate><DataTemplate>
-     <Border Style="{StaticResource Panel}" Margin="0,0,12,0" Padding="18,12">
+     <Button Click="OpenMetric" ToolTip="查看关联统计" Margin="0,0,12,0" Padding="14,10" HorizontalContentAlignment="Stretch">
       <StackPanel>
        <TextBlock Text="{Binding Label}" Style="{StaticResource HintTextStyle}"/>
        <TextBlock Text="{Binding Value}" FontSize="24" FontWeight="Bold" Foreground="{DynamicResource Gold}" Margin="0,3" TextTrimming="CharacterEllipsis"/>
        <TextBlock Text="{Binding Extra}" Style="{StaticResource HintTextStyle}" TextTrimming="CharacterEllipsis"/>
       </StackPanel>
-     </Border>
+     </Button>
     </DataTemplate></ItemsControl.ItemTemplate>
    </ItemsControl>
    <Grid x:Name="Recent">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="1.55*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Border Style="{StaticResource Panel}">
+    <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
+     <Button DockPanel.Dock="Right" Click="Navigate" Tag="ability" Content="能力分析  ›" Padding="10,5"/>
+     <Button DockPanel.Dock="Right" Click="Navigate" Tag="coach" Content="训练日历" Padding="10,5" Margin="0,0,8,0"/>
+     <TextBlock Text="{Binding Focus}" Foreground="{DynamicResource Gold}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+    <Border Grid.Row="1" Style="{StaticResource Panel}">
      <StackPanel>
       <DockPanel Margin="0,0,0,13">
        <Button DockPanel.Dock="Right" Content="全部复盘  ›" Tag="review" Click="Navigate" Padding="10,4"/>
@@ -124,7 +131,7 @@
       </ItemsControl>
      </StackPanel>
     </Border>
-    <Border Grid.Column="2" Style="{StaticResource Panel}">
+    <Border Grid.Column="2" Grid.Row="1" Style="{StaticResource Panel}">
      <StackPanel>
       <DockPanel Margin="0,0,0,14">
        <Button DockPanel.Dock="Right" Content="调整目标" IsEnabled="{Binding CanEdit}" Click="Edit" Padding="10,4"/>
@@ -141,6 +148,9 @@
        </StackPanel></DataTemplate></ItemsControl.ItemTemplate>
       </ItemsControl>
       <TextBlock Text="{Binding Favorite}" Style="{StaticResource HintTextStyle}" TextWrapping="Wrap"/>
+      <Button Click="Navigate" Tag="assistant" Margin="0,10,0,0" Padding="8,5" HorizontalContentAlignment="Stretch">
+       <TextBlock Text="{Binding PlanSummary}" TextWrapping="Wrap" FontSize="12"/>
+      </Button>
      </StackPanel>
     </Border>
    </Grid>
@@ -150,6 +160,7 @@
      <Button Tag="2" Click="ChangePeriod" Content="月报"/><Button Tag="3" Click="ChangePeriod" Content="赛季" Margin="6,0"/>
      <Button Tag="4" Click="ChangePeriod" Content="年度"/><Button Click="Share" Content="导出战报" Margin="20,0,0,0" IsEnabled="{Binding CanShare}"/>
      <Button Content="调整目标和赛季" IsEnabled="{Binding CanEdit}" Click="Edit" Margin="8,0"/>
+     <Button Content="私人教练" Click="Navigate" Tag="assistant"/>
     </WrapPanel>
     <Border Style="{StaticResource Panel}">
      <StackPanel>

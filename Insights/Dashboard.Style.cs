@@ -80,6 +80,7 @@ internal sealed class SummaryStrip : Control
 
 internal sealed class DeskTabs : TabControl
 {
+    private bool sizing;
     public DeskTabs()
     {
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
@@ -90,11 +91,16 @@ internal sealed class DeskTabs : TabControl
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
-        if (Width > 0)
+        // Setting ItemSize briefly resizes the native tab control by one pixel.
+        // At a width boundary that re-enters this handler with a different result.
+        if (!sizing && Width > 0)
         {
             int w = Math.Clamp((Width - LogicalToDeviceUnits(14))/7, LogicalToDeviceUnits(72), LogicalToDeviceUnits(114));
             var size = new Size(w, LogicalToDeviceUnits(39));
-            if (size != ItemSize) ItemSize = size;
+            if (size == ItemSize) return;
+            sizing = true;
+            try { ItemSize = size; }
+            finally { sizing = false; }
         }
     }
     protected override void OnPaint(PaintEventArgs e)

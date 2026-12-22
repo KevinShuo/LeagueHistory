@@ -29,7 +29,7 @@ internal sealed class HealthWindow : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96,96);
         Padding = new Padding(24);
-        ClientSize = new Size(655,470);
+        ClientSize = new Size(745,605);
         MinimumSize = new Size(480,395);
         StartPosition = recovery ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         var accent = dark ? ThemeDrawing.Gold : ThemeDrawing.Bronze;
@@ -41,7 +41,8 @@ internal sealed class HealthWindow : Form
             Text = recovery ? "当前未加载游戏连接、主界面和自动更新。恢复将覆盖所有账号的本地记录，请先退出其他实例。"
                 : "仅检查本机，不上传数据。恢复备份时请退出程序，按住 Shift 启动安全模式。" };
         status = new Label { Dock=DockStyle.Fill,Padding=new Padding(0,9,0,4) };
-        Controls.AddRange([status,hint,metrics,title,actions]);
+        var graph = new ResourceTrend(dark) { Height = 100,Dock=DockStyle.Top };
+        Controls.AddRange([status,hint,graph,metrics,title,actions]);
         void Add(string label,Action run)
         {
             var button = new Button { Text=label,FlatStyle=FlatStyle.Flat,Padding=new Padding(7,4,7,4),
@@ -53,6 +54,14 @@ internal sealed class HealthWindow : Form
         Add("重新检测",() => Inspect());
         if (recovery)
         {
+            Add("从文件恢复",() =>
+            {
+                using var picker=new OpenFileDialog { Filter="联盟视界备份|*.db",CheckFileExists=true };
+                if(picker.ShowDialog(this)==DialogResult.OK &&
+                    Notice.Show(this,"仅选择可信来源的完整备份。将覆盖本机所有账号的档案，确认其他实例已退出并继续？",
+                        "从文件恢复",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+                    Inspect(()=>Archive.Restore(root,picker.FileName));
+            });
             Add("恢复每日快照",() =>
             {
                 if (Notice.Show(this,"将用备份覆盖所有本地档案，快照之后的更改将丢失。确定继续？","恢复档案",
@@ -85,14 +94,20 @@ internal sealed class HealthWindow : Form
             catch (System.Runtime.InteropServices.ExternalException) { Notice.Show(this,"剪贴板暂不可用。"); }
         });
         Add(recovery ? "尝试正常启动" : "关闭",() => { DialogResult=DialogResult.OK; Close(); });
-        refresh.Tick += (_,_) => RefreshMetrics();
+        if (!recovery) Add("重连客户端",() =>
+        {
+            Clients.LcuManager.Instance.RequestReconnect();
+            status.Text="已请求重新连接，连接成功后会重新识别账号。";
+        });
+        refresh.Tick += (_,_) => { RefreshMetrics(); graph.Push(counters.Latest); };
         Shown += (_,_) => { RefreshMetrics(); refresh.Start(); Inspect(); };
         FormClosing += (_,e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         Disposed += (_,_) => { refresh.Dispose(); title.Font.Dispose(); Font.Dispose(); };
         ThemeDrawing.Caption(this,dark);
     }
 
-    private void RefreshMetrics() => metrics.Text = counters.Sample(host == null ? 0 : FormMain.Globals.resLoading.CachedBytes);
+    private void RefreshMetrics() => metrics.Text = counters.Sample(host == null ? 0 : FormMain.Globals.resLoading.CachedBytes)
+        + (host==null ? "" : "  ·  "+MemoryWatch.Status);
 
     private async void Inspect(Action? operation = null)
     {

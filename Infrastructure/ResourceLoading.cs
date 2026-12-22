@@ -17,6 +17,8 @@ namespace League.Infrastructure
 
         private ImageCacheService _imageCache;
         internal long CachedBytes => _imageCache.CachedBytes;
+        internal void ClearIconMemory() => _imageCache.ReleaseMemory();
+        internal void TrimIconMemory() => _imageCache.TrimTo(4L*1024*1024);
         private ChampionManager? _championManager;
 
         public ResourceLoading()

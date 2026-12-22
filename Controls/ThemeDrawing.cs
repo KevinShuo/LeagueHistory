@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using Media = System.Windows.Media;
 
 namespace League.Controls;
 
@@ -6,24 +7,75 @@ namespace League.Controls;
 internal static class ThemeDrawing
 {
     internal static Color Navy => Color.FromArgb(7, 13, 19);
-    internal static string Palette { get; set; } = "鎏金";
-    internal static Color Bronze => Palette switch
+    private static readonly Dictionary<string, (Color Light, Color Dark)> Colors = new()
     {
-        "青玉" => Color.FromArgb(13, 107, 106), "冰蓝" => Color.FromArgb(51, 87, 154), _ => Color.FromArgb(134, 93, 32)
+        ["鎏金"] = (Color.FromArgb(134, 93, 32), Color.FromArgb(215, 182, 117)),
+        ["青玉"] = (Color.FromArgb(13, 107, 106), Color.FromArgb(110, 217, 193)),
+        ["冰蓝"] = (Color.FromArgb(51, 87, 154), Color.FromArgb(150, 195, 255)),
+        ["丁香"] = (Color.FromArgb(108, 65, 157), Color.FromArgb(205, 173, 255)),
+        ["蔷薇"] = (Color.FromArgb(153, 48, 85), Color.FromArgb(254, 163, 194)),
+        ["松绿"] = (Color.FromArgb(42, 102, 51), Color.FromArgb(151, 218, 142))
     };
-    internal static Color Gold => Palette switch
+    internal static string[] Palettes => Colors.Keys.ToArray();
+    private static string palette = "鎏金";
+    internal static string Palette
     {
-        "青玉" => Color.FromArgb(110, 217, 193), "冰蓝" => Color.FromArgb(150, 195, 255), _ => Color.FromArgb(215, 182, 117)
-    };
+        get => palette;
+        set => palette = value != null && Colors.ContainsKey(value) ? value : "鎏金";
+    }
+    internal static Color Accent(bool dark, string? name = null)
+    {
+        var pair = Colors.GetValueOrDefault(name ?? palette, Colors["鎏金"]);
+        return dark ? pair.Dark : pair.Light;
+    }
+    internal static Color Bronze => Accent(false);
+    internal static Color Gold => Accent(true);
+    private static Color Mix(Color background, Color foreground, int percent)
+    {
+        int Blend(int a, int b) => (a * (100 - percent) + b * percent + 50) / 100;
+        return Color.FromArgb(Blend(background.R, foreground.R), Blend(background.G, foreground.G),
+            Blend(background.B, foreground.B));
+    }
     internal static Color Background(bool dark) => dark ? Color.FromArgb(9,15,24) : Color.FromArgb(245,244,241);
     internal static Color Card(bool dark) => dark ? Color.FromArgb(16,28,41) : Color.White;
     internal static Color Text(bool dark) => dark ? Color.FromArgb(232,229,219) : Color.FromArgb(29,43,61);
     internal static Color Hint(bool dark) => dark ? Color.FromArgb(162,172,184) : Color.FromArgb(84,104,130);
     internal static Color Line(bool dark) => dark ? Color.FromArgb(49,65,81) : Color.FromArgb(225,219,207);
-    internal static Color Selected(bool dark) => dark ? Color.FromArgb(52,46,34) : Color.FromArgb(248,239,219);
+    internal static Color Selected(bool dark) => palette == "鎏金"
+        ? dark ? Color.FromArgb(52,46,34) : Color.FromArgb(248,239,219)
+        : Mix(Card(dark), Accent(dark), dark ? 13 : 9);
+    internal static Color Title(bool dark) => palette == "鎏金"
+        ? dark ? Color.FromArgb(242,223,177) : Color.FromArgb(64,48,26)
+        : Mix(Text(dark), Accent(dark), 48);
+    internal static Color GoldLine(bool dark) => palette == "鎏金"
+        ? dark ? Color.FromArgb(66,56,38) : Color.FromArgb(218,201,169)
+        : Mix(Card(dark), Accent(dark), 28);
+    internal static Color ActionFill(bool dark, bool hover) =>
+        hover ? Mix(Accent(dark), dark ? Color.White : Color.Black, 12) : Accent(dark);
 
-    internal static Color Title(bool dark) => dark ? Color.FromArgb(242,223,177) : Color.FromArgb(64,48,26);
-    internal static Color GoldLine(bool dark) => dark ? Color.FromArgb(66,56,38) : Color.FromArgb(218,201,169);
+    // WPF pages keep their existing DynamicResource keys and share the WinForms palette.
+    internal static void ApplyResources(System.Windows.FrameworkElement view, bool dark)
+    {
+        void Set(Color color, params ReadOnlySpan<string> keys)
+        {
+            var rgb = Media.Color.FromRgb(color.R, color.G, color.B);
+            var brush = view.Resources[keys[0]] as Media.SolidColorBrush;
+            if (brush is not { IsFrozen: true } || brush.Color != rgb)
+            {
+                brush = new Media.SolidColorBrush(rgb);
+                brush.Freeze();
+            }
+            foreach (string key in keys)
+                if (!ReferenceEquals(view.Resources[key], brush)) view.Resources[key] = brush;
+        }
+        Set(Background(dark), "Base", "CanvasBrush");
+        Set(Card(dark), "Surface", "TileBrush");
+        Set(Hint(dark), "Muted", "DimBrush", "HintBrush");
+        Set(Accent(dark), "Gold", "AccentBrush");
+        Set(Text(dark), "Ink", "InkBrush", "Text");
+        Set(Line(dark), "Line", "LineBrush");
+        Set(Selected(dark), "Tint");
+    }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);

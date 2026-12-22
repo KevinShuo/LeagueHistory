@@ -4,15 +4,24 @@ internal sealed class TimelineView : Panel
 {
     public int Second { get; private set; }
     public Timeline Data { get; }
+    private readonly ListBox entries;
+    private readonly Action<int> locate;
+    internal Moment? Selected => entries.SelectedItem as Moment;
+    internal void Locate(int second, Moment? moment = null)
+    {
+        locate(second);
+        if (moment != null && moment.Time == second) entries.SelectedItem = moment;
+        ReplayRequested?.Invoke(Second);
+    }
     internal event Action<int>? ReplayRequested;
-    public TimelineView(Timeline data, bool dark, string source)
+    public TimelineView(Timeline data, bool dark, string source, int mapId = 0)
     {
         Data = data;
         Dock = DockStyle.Fill;
         ForeColor = Studio.Ink(dark);
         BackColor = Studio.Background(dark);
         int U(int n) => LogicalToDeviceUnits(n);
-        var chart = new TimelineChart(data, dark) { Dock = DockStyle.Top, Height = U(175) };
+        var chart = new TimelineChart(data, dark, mapId) { Dock = DockStyle.Top, Height = U(175) };
         SizeChanged += (_, _) => chart.Height = Math.Clamp(Height - U(310), U(128), U(215));
         var clock = new TimelineSlider(dark)
         {
@@ -39,18 +48,38 @@ internal sealed class TimelineView : Panel
             return menu;
         }
         var metric = Picker("差值曲线", [.. Enum.GetValues<TimelineMetric>()]);
-        var heat = Picker("本人热图", ["死亡热图", "击杀热图"]);
-        void Display(object? sender, EventArgs e) => chart.Display((TimelineMetric)metric.SelectedItem!,
-            heat.SelectedIndex == 0 ? MomentKind.死亡 : MomentKind.击杀);
+        var heat = Picker("本人热图", ["死亡热图", "击杀分布", "助攻分布"]);
+        var peak = new Button
+        {
+            Height = U(30), Width = U(303), FlatStyle = FlatStyle.Flat, BackColor = Studio.Tint(dark),
+            ForeColor = Studio.Accent(dark), AutoEllipsis = true, Cursor = Cursors.Hand
+        };
+        peak.FlatAppearance.BorderSize = 0;
+        options.Controls.Add(peak);
+        void Display(object? sender, EventArgs e)
+        {
+            var measure = (TimelineMetric)metric.SelectedItem!;
+            chart.Display(measure, heat.SelectedIndex switch { 1 => MomentKind.击杀, 2 => MomentKind.助攻, _ => MomentKind.死亡 });
+            peak.AccessibleName = measure is TimelineMetric.团队经济差 or TimelineMetric.对位经济差 ?
+                "回看最大经济波动" : $"回看最大{measure}波动";
+            peak.Enabled = chart.Peak is { Delta: not 0 };
+            peak.Text = chart.Peak switch
+            {
+                null => "缺少连续采样，无法比较波动",
+                { Delta: 0 } => "连续采样间差值未变",
+                var c => $"回看最大波动    {Timeline.Clock(c.Start)} – {Timeline.Clock(c.End)}    {Timeline.Signed(c.Delta)}"
+            };
+        }
+        Display(null, EventArgs.Empty);
         metric.SelectionChangeCommitted += Display;
         heat.SelectionChangeCommitted += Display;
         var info = Line(30, Studio.Muted(dark));
         info.Dock = DockStyle.None;
-        info.Width = U(397);
-        info.Text = $"{source}    ·    差值为我方减敌方，点热区定位，左下为原点";
+        info.Width = U(97);
+        info.Text = source;
         options.Controls.Add(info);
         var resources = Line(25, Studio.Accent(dark));
-        resources.Text = data.ResourceSummary();
+        resources.Text = data.ResourceSummary() + "    ·    点目标定位，上我方、下敌方";
         string Compare(int minute)
         {
             var f = data.Lane(minute);
@@ -59,9 +88,9 @@ internal sealed class TimelineView : Panel
             return $"{Timeline.Clock(f.Time)}     金币 {Pair(f.Mine.Gold, f.GoldLead)}    补刀 {Pair(f.Mine.Cs, f.CsLead)}    经验 {Pair(f.Mine.Xp, f.XpLead)}" +
                 $"    ·    {(data.Opponent == null ? "无明确对位" : "对位差值 · " + data.Opponent)}";
         }
-        lane.Text = Compare(10) + "\r\n" + Compare(15);
+        string comparison = Compare(10) + "\r\n" + Compare(15);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        var entries = new ListBox
+        entries = new ListBox
         {
             Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, IntegralHeight = false, HorizontalScrollbar = true,
             BackColor = Studio.Sheet(dark), ForeColor = ForeColor, AccessibleName = "时间线事件"
@@ -96,8 +125,9 @@ internal sealed class TimelineView : Panel
             entries.SelectedIndex = i;
             selecting = false;
         }
-        void Filter(Button current, Func<Moment, bool> predicate)
+        void Filter(Button current, IEnumerable<Moment> rows)
         {
+            lane.Text = comparison;
             foreach (Button b in bar.Controls)
             {
                 b.BackColor = b == current ? Studio.Tint(dark) : BackColor;
@@ -105,25 +135,64 @@ internal sealed class TimelineView : Panel
             }
             entries.BeginUpdate();
             entries.Items.Clear();
-            entries.Items.AddRange(data.Events.Where(predicate).ToArray());
+            entries.Items.AddRange(rows.ToArray());
             entries.EndUpdate();
             note.Text = entries.Items.Count == 0 ? "该类别暂无事件记录。" :
                 current.Text == "团战" ? "团战估算    ·    双方各 ≥2 人，40 秒内 ≥3 杀，间隔 ≤20 秒，距首杀 ≤3000。关联前 20 秒至结束后 45 秒同范围目标。" :
-                $"{entries.Items.Count} 条    ·    点击事件定位    ·    目标含史诗野怪和建筑，团战及附近目标按时空距离估算";
+                current.Text == "死亡" ? "选中一次死亡，再点「死亡前后」回看前后各 30 秒的事件。" :
+                $"{entries.Items.Count} 条    ·    点事件或热区定位，左下为原点    ·    差值为我方减敌方，波动按相邻采样计算";
             Scrub(Second, true);
         }
-        void Add(string name, Func<Moment, bool> predicate)
+        Button Add(string name, Func<Moment, bool>? predicate = null)
         {
             var b = new Button { FlatStyle = FlatStyle.Flat, AutoSize = true, Text = name, Padding = new Padding(3),
                 Cursor = Cursors.Hand, Size = Size.Empty };
             b.FlatAppearance.BorderSize = 0;
-            b.Click += (_, _) => Filter(b, predicate);
+            if (predicate != null) b.Click += (_, _) => Filter(b, data.Events.Where(predicate));
             bar.Controls.Add(b);
+            return b;
         }
-        Add("全部", _ => true);
+        var all = Add("全部", _ => true);
+        locate = second =>
+        {
+            Filter(all, data.Events);
+            Scrub(second, true);
+        };
         Add("本人", e => e.Kind is MomentKind.击杀 or MomentKind.死亡 or MomentKind.助攻);
-        foreach (var kind in new[] { MomentKind.击杀, MomentKind.死亡, MomentKind.目标, MomentKind.出装, MomentKind.团战, MomentKind.经济 })
+        Add("击杀", e => e.Kind == MomentKind.击杀);
+        Add("死亡", e => e.Kind == MomentKind.死亡);
+        var window = Add("死亡前后");
+        var goals = Add("目标", e => e.Kind == MomentKind.目标);
+        foreach (var kind in new[] { MomentKind.出装, MomentKind.团战, MomentKind.经济 })
             Add(kind.ToString(), e => e.Kind == kind);
+        window.Click += (_, _) =>
+        {
+            var around = data.AroundDeath(Second);
+            Filter(window, around?.Records ?? []);
+            if (around == null)
+            {
+                note.Text = "时间线没有本人死亡记录，无法回看死亡前后事件。";
+                return;
+            }
+            lane.Text = around.Summary();
+            note.Text = $"{Timeline.Clock(around.Start)} – {Timeline.Clock(around.End)}    ·    距当前进度最近的死亡前后各 30 秒，同秒事件只列出。仅说明先后，不推断因果。";
+            Scrub(around.Start, true);
+            ReplayRequested?.Invoke(Second);
+        };
+        peak.Click += (_, _) =>
+        {
+            if (chart.Peak is not { Delta: not 0 } change) return;
+            Filter(all, data.Events);
+            Scrub(change.Start, true);
+            ReplayRequested?.Invoke(Second);
+        };
+        chart.ResourceSelected += m =>
+        {
+            Filter(goals, data.Events.Where(e => e.Kind == MomentKind.目标));
+            entries.SelectedItem = m;
+            Scrub(m.Time, false);
+            ReplayRequested?.Invoke(Second);
+        };
         entries.SelectedIndexChanged += (_, _) =>
         {
             if (!selecting && entries.SelectedItem is Moment m) Scrub(m.Time, false);
@@ -143,7 +212,7 @@ internal sealed class TimelineView : Panel
         clock.Scroll += (_, _) => Scrub(clock.Value, true);
         clock.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) ReplayRequested?.Invoke(Second); };
         Controls.AddRange([entries, note, bar, resources, lane, now, clock, chart, options]);
-        Filter((Button)bar.Controls[0], _ => true);
+        Filter(all, data.Events);
         Scrub(data.Highlights.FirstOrDefault()?.Time ?? 0, true);
     }
 }

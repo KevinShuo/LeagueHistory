@@ -9,6 +9,13 @@ namespace League.Models
         public int ReadingScale { get; set; } = 100;
         public bool EnableMotion { get; set; } = true;
         public bool CompactRail { get; set; }
+        public bool HardwareAcceleration { get; set; }
+        public string SearchShortcut { get; set; } = "K";
+        public string HomeModules { get; set; } = "banner,metrics,recent";
+        public bool LocalArtwork { get; set; }
+        public string[] HomeCards { get; set; } = [];
+        public Insights.AnalysisSettings Analysis { get; set; } = new();
+        public Insights.AnalysisSettings[] SavedModels { get; set; } = [];
         public string Theme { get; set; } = "深色";
         /// <summary>
         /// 游戏结束后自动退出并返回客户端

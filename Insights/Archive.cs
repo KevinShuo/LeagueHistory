@@ -8,12 +8,13 @@ internal record Profile(string Key, string Label)
 {
     public override string ToString() => Label;
 }
-internal record Note(string Id, string Name, string Mark, string Text);
+internal record Note(string Id, string Name, string Mark, string Text, string Group = "", bool Remind = false);
 internal record RankPoint(DateTime At, string Label, int Points, int Queue);
 internal record Layout(string Shortcut = "Alt+Q", int Opacity = 88, bool Across = false,
     bool Pass = true, int Width = 540, int Height = 535, int X = -1, int Y = -1, bool Enabled = false,
-    int Slot = 0, OverlayPlan[]? Plans = null, bool AvoidHud = false, bool LowPower = false);
-internal record ArchiveData(List<Game> Games, Dictionary<string, Note> Notes, List<RankPoint> Ranks, Layout Layout)
+    int Slot = 0, OverlayPlan[]? Plans = null, bool AvoidHud = true, bool LowPower = false,
+    string? Monitor = null, bool PinSecondary = false, OverlayBoardStyle? Board = null);
+internal record ArchiveData(List<Game> Games, Dictionary<string, Note> Notes, List<RankPoint> Ranks, Layout Layout, bool Partial=false)
 {
     public static ArchiveData Empty => new([], [], [], new());
 
@@ -61,18 +62,18 @@ internal sealed partial class Archive
             finally { if (File.Exists(stage)) File.Delete(stage); }
         }
     }
-    public Archive(string? directory = null)
+    public Archive(string? directory=null) : this(directory ?? Infrastructure.AppEvents.DirectoryPath,"matches.db") { }
+
+    private Archive(string root,string filename)
     {
-        string root = directory ?? Infrastructure.AppEvents.DirectoryPath;
         Directory.CreateDirectory(root);
         backup = Path.Combine(root, "matches.backup.db");
-        connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "matches.db"), Pooling = false }.ToString();
+        connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(root,filename), Pooling = false }.ToString();
         using var db = Open();
         using var sql = db.CreateCommand();
         sql.CommandText = "PRAGMA user_version";
         long version = Convert.ToInt64(sql.ExecuteScalar());
         if (version > 1) throw new InvalidDataException("档案版本高于当前程序支持范围");
-        if (version == 1) return;
         using var migration = db.BeginTransaction();
         sql.Transaction = migration;
         sql.CommandText = """
@@ -84,6 +85,36 @@ internal sealed partial class Archive
             PRAGMA user_version = 1;
             """;
         sql.ExecuteNonQuery();
+        // Keep short ordering keys separate from large match JSON. A secondary index
+        // on the WITHOUT ROWID records table otherwise seeks every skipped payload.
+        sql.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='game_dates'";
+        if (sql.ExecuteScalar()==null)
+        {
+            sql.CommandText = """
+                CREATE TABLE game_dates(owner TEXT NOT NULL, id TEXT NOT NULL, played REAL,
+                  PRIMARY KEY(owner,id)) WITHOUT ROWID;
+                CREATE INDEX game_dates_page ON game_dates(owner,played DESC,CAST(id AS INTEGER) DESC,id);
+                INSERT INTO game_dates SELECT owner,id,CASE WHEN json_valid(payload)
+                    THEN julianday(json_extract(payload,'$.At')) END FROM records WHERE kind='game';
+                CREATE TRIGGER game_insert AFTER INSERT ON records WHEN new.kind='game'
+                BEGIN
+                  INSERT INTO game_dates VALUES(new.owner,new.id,CASE WHEN json_valid(new.payload)
+                    THEN julianday(json_extract(new.payload,'$.At')) END)
+                    ON CONFLICT(owner,id) DO UPDATE SET played=excluded.played;
+                END;
+                CREATE TRIGGER game_delete AFTER DELETE ON records WHEN old.kind='game'
+                BEGIN
+                  DELETE FROM game_dates WHERE owner=old.owner AND id=old.id;
+                END;
+                CREATE TRIGGER game_update AFTER UPDATE OF payload ON records WHEN new.kind='game'
+                BEGIN
+                  UPDATE game_dates SET played=CASE WHEN json_valid(new.payload)
+                    THEN julianday(json_extract(new.payload,'$.At')) END WHERE owner=new.owner AND id=new.id;
+                END;
+                """;
+            sql.ExecuteNonQuery();
+        }
+        MigrateFeatures(sql);
         migration.Commit();
     }
 
@@ -95,7 +126,7 @@ internal sealed partial class Archive
     }
 
     public void Write(Profile profile, IEnumerable<Game>? games = null, Note? note = null, Layout? layout = null,
-        Dictionary<string, RankedStats>? ranks = null, Roster? roster = null, Goals? goals = null)
+        Dictionary<string, RankedStats>? ranks = null, Roster? roster = null, Goals? goals = null, AnalysisUsage? usage = null)
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
@@ -113,11 +144,12 @@ internal sealed partial class Archive
         }
         Put("profile", "", profile);
         if (goals != null) Put("goals", "", goals);
+        if (usage != null) Put("usage","",usage);
         if (roster is { Match: > 0, Members.Length: > 0 }) Put("roster", roster.Match.ToString(), roster);
         if (games != null) foreach (var game in games) Put("game", game.Id.ToString(), game);
         if (layout != null) Put("layout", "", layout);
         if (note != null && Game.Known(note.Id))
-            Put("note", note.Id, note.Mark.Length + note.Text.Length == 0 ? null : note);
+            Put("note", note.Id, note.Mark.Length + note.Text.Length == 0 && string.IsNullOrEmpty(note.Group) && !note.Remind ? null : note);
         if (ranks != null)
         {
             foreach (var (type, r) in ranks)
@@ -134,6 +166,8 @@ internal sealed partial class Archive
         }
         tx.Commit();
     }
+
+    internal AnalysisUsage Usage(string key) => Read<AnalysisUsage>(key,"usage").FirstOrDefault() ?? new();
 
     public void Clear(string owner)
     {
@@ -156,17 +190,23 @@ internal sealed partial class Archive
         }
     }
 
-    private List<T> Read<T>(string? owner, string kind) where T : class
+    private List<T> Read<T>(string? owner, string kind,CancellationToken token=default) where T : class
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT payload FROM records WHERE kind=$k" + (owner == null ? "" : " AND owner=$p");
         if (owner != null) cmd.Parameters.AddWithValue("$p", owner);
         cmd.Parameters.AddWithValue("$k", kind);
+        return ReadRows<T>(cmd,token);
+    }
+
+    private static List<T> ReadRows<T>(SqliteCommand cmd,CancellationToken token=default) where T:class
+    {
         using var reader = cmd.ExecuteReader();
         var list = new List<T>();
         while (reader.Read())
         {
+            token.ThrowIfCancellationRequested();
             try
             {
                 if (JsonConvert.DeserializeObject<T>(reader.GetString(0)) is T item) list.Add(item);
@@ -177,11 +217,12 @@ internal sealed partial class Archive
     }
 
     public List<Profile> Accounts() => Read<Profile>(null, "profile");
-    public ArchiveData Load(string key)
+    public ArchiveData Load(string key,CancellationToken token=default)
     {
-        var teams = Read<Roster>(key, "roster").ToDictionary(x => x.Match);
-        return new(Read<Game>(key, "game").Select(g => teams.GetValueOrDefault(g.Id)?.Attach(g) ?? g)
-            .OrderByDescending(g => g.At).ToList(),
+        token.ThrowIfCancellationRequested();
+        var teams = Read<Roster>(key, "roster",token).ToDictionary(x => x.Match);
+        return new(Read<Game>(key, "game",token).Select(g => teams.GetValueOrDefault(g.Id)?.Attach(g) ?? g)
+            .Order(ArchiveDelta.GameOrder).ToList(),
         Read<Note>(key, "note").ToDictionary(n => n.Id), Read<RankPoint>(key, "rank").OrderBy(r => r.At).ToList(),
         Read<Layout>(key, "layout").FirstOrDefault() ?? new());
     }

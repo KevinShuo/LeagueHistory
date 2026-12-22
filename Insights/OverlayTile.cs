@@ -9,7 +9,6 @@ internal sealed class OverlayTile : Form
     private OverlayPart? part;
     private Action<Rectangle,Point,bool>? move;
     private Action? hideAll;
-    private readonly List<(Rectangle Bounds, Action Click)> targets = [];
     private Rectangle start;
     private Point anchor;
     private bool resizing;
@@ -45,6 +44,9 @@ internal sealed class OverlayTile : Form
     internal void Display(OverlayPart value, List<BattleRow> rows, bool through, Action close,
         Action<Rectangle,Point,bool>? drag)
     {
+        bool unchanged = Visible && pass == through && part == value && content.Count == rows.Count &&
+            content.Zip(rows).All(pair => pair.First.Text == pair.Second.Text && pair.First.Color == pair.Second.Color &&
+                pair.First.Subtext == pair.Second.Subtext && pair.First.Heading == pair.Second.Heading);
         if (pass != through)
         {
             pass = through;
@@ -54,11 +56,21 @@ internal sealed class OverlayTile : Form
         move = drag;
         hideAll = close;
         content = rows;
+        if (unchanged) return;
         BackColor = Color.FromArgb(unchecked((int)0xff000000) | value.Background);
         Opacity = Math.Min(.999,value.Alpha / 100d);
         Bounds = value.Rect;
         if (!Visible) Show();
         Invalidate();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible) return;
+        content = [];
+        move = null;
+        hideAll = null;
     }
 
     private Rectangle Grip => new(Width - LogicalToDeviceUnits(25), Height - LogicalToDeviceUnits(25),
@@ -67,14 +79,15 @@ internal sealed class OverlayTile : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        targets.Clear();
         if (part == null || content.Count == 0) return;
         var g = e.Graphics;
         int h = Height / content.Count;
         bool light = BackColor.GetBrightness() > .57;
         using var tint = new SolidBrush(Color.FromArgb(20,light ? Color.Black : Color.White));
-        using var font = new Font(part.Typeface,part.FontSize,GraphicsUnit.Pixel);
-        using var sub = new Font(part.Typeface, Math.Max(10,part.FontSize - 2),GraphicsUnit.Pixel);
+        bool hasDetails = content.Any(r => r.Subtext.Length > 0);
+        int size = Math.Clamp(hasDetails ? h / 3 : h * 2 / 3,10,part.FontSize);
+        using var font = new Font(part.Typeface,size,GraphicsUnit.Pixel);
+        using var sub = new Font(part.Typeface, Math.Max(10,size - 2),GraphicsUnit.Pixel);
         const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
             TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
         for (int i = 0; i < content.Count; i++)
@@ -82,15 +95,14 @@ internal sealed class OverlayTile : Form
             var row = content[i];
             var area = new Rectangle(0,i*h,Width,h);
             if (row.Heading || i % 2 == 0) g.FillRectangle(tint,area);
-            if (row.Click != null) targets.Add((area,row.Click));
             area.Inflate(-10,0);
-            bool second = row.Data != null && h >= font.Height + sub.Height;
+            bool second = row.Subtext.Length > 0 && h >= font.Height + sub.Height;
             var rect = area with { Height = second ? h - sub.Height : h };
             var color = light ? row.Heading ? ThemeDrawing.Bronze : ThemeDrawing.Navy : row.Color;
             TextRenderer.DrawText(g,row.Text,font,rect,color,
                 row.Heading && h >= font.Height*2 ? (flags & ~TextFormatFlags.SingleLine) | TextFormatFlags.WordBreak : flags);
             if (second)
-                TextRenderer.DrawText(g,row.Data!.Champion,sub,area with { Y = rect.Bottom, Height = sub.Height },
+                TextRenderer.DrawText(g,row.Subtext,sub,area with { Y = rect.Bottom, Height = sub.Height },
                     light ? ThemeDrawing.Bronze : ThemeDrawing.Gold,flags);
         }
         using var pen = new Pen(move == null ? ThemeDrawing.GoldLine(!light) : ThemeDrawing.Gold);
@@ -121,8 +133,9 @@ internal sealed class OverlayTile : Form
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        if (pass || move != null || e.Button != MouseButtons.Left) return;
-        if (targets.FirstOrDefault(t => t.Bounds.Contains(e.Location)).Click is { } click)
+        if (pass || move != null || e.Button != MouseButtons.Left || content.Count == 0 || !ClientRectangle.Contains(e.Location)) return;
+        int height = Height / content.Count;
+        if (height > 0 && content.ElementAtOrDefault(e.Y / height)?.Click is { } click)
         {
             hideAll?.Invoke();
             click();

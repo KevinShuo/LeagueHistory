@@ -5,14 +5,32 @@ namespace League.Controls;
 // Keep each line independent so a long personal note never pushes the hero out of view.
 internal sealed class PlayerBadge : Label
 {
+    private string score = "", summary = "", extra = "";
+    internal void SetReport(Report report,Note? note,int meetings)
+    {
+        score = report.Score;
+        summary = report.Brief;
+        string alert = $"{SocialLab.Reminder(note,meetings)}{note?.Mark} {(meetings > 0 ? $"遇{meetings}次" : "")}".Trim();
+        extra = string.Join("   ",new[] { alert,report.Hero.Split(" · ")[0],report.Highlights }.Where(s => s.Length>0));
+        AccessibleName = Text.Replace('\n',' ');
+        Invalidate();
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
-        var lines = Text.Split('\n', 2);
-        int h = lines.Length == 2 ? Height / 2 : Height;
-        Studio.Write(e.Graphics, lines[0], Font, new Rectangle(2, 0, Width - 4, h), ForeColor);
-        if (lines.Length == 2)
-            Studio.Write(e.Graphics, lines[1], Font, new Rectangle(2, h, Width - 4, Height - h),
-                Studio.Ink(BackColor.GetBrightness() < .5f));
+        if (score.Length==0) { base.OnPaint(e); return; }
+        int D(int n) => LogicalToDeviceUnits(n);
+        int left=D(42), h=extra.Length==0 ? Height : Height/2;
+        using var large=new Font("Segoe UI",14,FontStyle.Bold);
+        using var line=new Pen(Color.FromArgb(94,ForeColor));
+        TextRenderer.DrawText(e.Graphics,score,large,new Rectangle(0,0,left,Height),ForeColor,
+            TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+        e.Graphics.DrawLine(line,left,D(8),left,Height-D(8));
+        left+=D(6);
+        Studio.Write(e.Graphics,summary,Font,new Rectangle(left,0,Width-left-D(3),h),
+            Studio.Ink(BackColor.GetBrightness()<.5f));
+        if (extra.Length>0)
+            Studio.Write(e.Graphics,extra,Font,new Rectangle(left,h,Width-left-D(3),Height-h),ForeColor);
     }
 }
 
@@ -20,6 +38,9 @@ public partial class PlayerCardControl
 {
     private bool dark;
     private Color partyColor;
+    private readonly Label heroLine = new() { AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft };
+    private readonly Label single = new() { Text="单",TextAlign=ContentAlignment.MiddleCenter };
+    private readonly Label flex = new() { Text="灵",TextAlign=ContentAlignment.MiddleCenter };
     private int D(int n) => LogicalToDeviceUnits(n);
     private void PrepareCard()
     {
@@ -32,7 +53,17 @@ public partial class PlayerCardControl
         lblPrivacyStatus.AutoSize = false;
         lblPrivacyStatus.AutoEllipsis = true;
         lblPrivacyStatus.TextAlign = ContentAlignment.MiddleRight;
+        Controls.AddRange([heroLine,single,flex]);
+        single.AccessibleName="单双排段位";
+        flex.AccessibleName="灵活组排段位";
         label1.Text = "熟练";
+        picHero.Paint += (_,e) =>
+        {
+            if (picHero.Image!=null) return;
+            Studio.Box(e.Graphics,picHero.ClientRectangle,Studio.Tint(dark),Studio.Line(dark),D(4));
+            TextRenderer.DrawText(e.Graphics,Ally ? "我方" : "对方",Font,picHero.ClientRectangle,
+                Studio.Accent(dark),TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter);
+        };
         foreach (var label in new[]{lblSoloRank,lblFlexRank})
         {
             label.AutoSize = false;
@@ -60,7 +91,7 @@ public partial class PlayerCardControl
     {
         int width = listViewGames.ClientSize.Width;
         if (width < D(115)) return;
-        int first = D(24), date = D(44);
+        int first = D(24), date = width < D(165) ? 0 : D(44);
         int kda = Math.Min(D(72), (width-first-date)*55/100);
         var sizes = new []{first, width-first-date-kda-2,kda,date};
         for(int i=0;i<4;i++)
@@ -70,18 +101,36 @@ public partial class PlayerCardControl
     internal void ArrangeCard()
     {
         if (IsDisposed || Width < D(110)) return;
-        int pad = D(8), left = D(53), ranks = (Width-left-pad)/2;
-        pnlAvatar.SetBounds(pad,D(10),D(38),D(38));
+        int pad = D(8), left = D(53), ranks = (Width-2*pad)/2;
+        var player = InsightInfo?.Player;
+        var hero = FormMain.Globals.resLoading.GetChampionById(CurrentChampionId)?.Name;
+        if (string.IsNullOrWhiteSpace(hero) && player?.ChampionId == CurrentChampionId) hero=player.ChampionName;
+        if (CurrentChampionId<=0 || string.IsNullOrWhiteSpace(hero) || hero=="Unknown")
+            hero = CurrentChampionId<=0 ? "英雄待选" : "英雄资料未知";
+        string lane=string.IsNullOrWhiteSpace(Lane) || Lane=="未知" ? "分路待确认" : Lane;
+        heroLine.Text=$"{lane}  ·  {hero}";
+        AccessibleName=$"{(Ally ? "我方" : "对方")} {player?.GameName} {lane} {hero}";
+        pnlAvatar.SetBounds(pad,D(8),D(38),D(38));
         lblSummonerLevel.SetBounds(0,D(25),D(38),D(13));
         lblPlayerName.SetBounds(left,D(7),Math.Max(1,Width-left-D(43)),D(21));
         lblPrivacyStatus.SetBounds(Width-D(42),D(7),D(35),D(21));
-        lblSoloRank.SetBounds(left,D(29),ranks,D(19));
-        lblFlexRank.SetBounds(left+ranks,D(29),ranks,D(19));
-        label1.Location = new Point(pad,D(55));
-        flpMastery.SetBounds(D(43),D(54),Width-D(48),D(24));
-        int badgeHeight = Badge?.Text.Contains('\n') == true ? D(42) : D(25);
-        Badge?.SetBounds(pad,D(80),Width-2*pad,badgeHeight);
-        listViewGames.SetBounds(pad,D(85)+badgeHeight,Width-2*pad,Math.Max(0,Height-D(91)-badgeHeight));
+        heroLine.SetBounds(left,D(27),Width-left-pad,D(20));
+        single.SetBounds(pad,D(51),D(18),D(19));
+        flex.SetBounds(pad+ranks,D(51),D(18),D(19));
+        lblSoloRank.SetBounds(pad+D(21),D(51),ranks-D(22),D(19));
+        lblFlexRank.SetBounds(pad+ranks+D(21),D(51),ranks-D(22),D(19));
+        bool icons=flpMastery.Controls.Count>0;
+        bool mastery=icons || Width>=D(206) && Height>=D(252);
+        label1.Text=icons ? "熟练" : "熟练度暂无数据";
+        label1.Visible=mastery;
+        flpMastery.Visible=icons;
+        int badgeHeight = D(45);
+        Badge?.SetBounds(pad,D(76),Width-2*pad,badgeHeight);
+        var next = D(80)+badgeHeight;
+        label1.Location = new Point(pad,next+D(1));
+        flpMastery.SetBounds(D(43),next,Width-D(48),D(23));
+        if (mastery) next+=D(25);
+        listViewGames.SetBounds(pad,next,Width-2*pad,Math.Max(0,Height-next-D(6)));
         FitColumns();
     }
 
@@ -98,6 +147,14 @@ public partial class PlayerCardControl
         dark = night;
         BackColor = listViewGames.BackColor = Studio.Sheet(night);
         pnlAvatar.BackColor = Studio.Background(night);
+        heroLine.ForeColor = Ally ? (night ? Color.Turquoise : Color.Teal) : night ? Color.LightSalmon : Color.Firebrick;
+        single.BackColor = flex.BackColor = Studio.Background(night);
+        single.ForeColor = flex.ForeColor = Studio.Muted(night);
+        if (Badge != null)
+        {
+            Badge.BackColor = Studio.Tint(night);
+            Badge.ForeColor = Studio.Accent(night);
+        }
         lblSoloRank.ForeColor = lblFlexRank.ForeColor = Studio.Ink(night);
         label1.ForeColor = lblPrivacyStatus.ForeColor = Studio.Muted(night);
         NameTint(partyColor);
@@ -108,6 +165,7 @@ public partial class PlayerCardControl
             panel.Invalidate();
         }
         listViewGames.Invalidate();
+        picHero.Invalidate();
         Invalidate();
     }
     protected override void OnPaint(PaintEventArgs e)
@@ -135,6 +193,8 @@ public partial class PlayerCardControl
             var imageList = listViewGames.SmallImageList;
             int index = imageList?.Images.IndexOfKey(e.Item.ImageKey) ?? -1;
             if (index >= 0 && side > 0) imageList!.Draw(g,r.X+D(4),r.Y+(r.Height-side)/2,side,side,index);
+            else TextRenderer.DrawText(g,win?"胜":"负",Font,r,tint,TextFormatFlags.HorizontalCenter|
+                TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
             return;
         }
         string text = e.SubItem.Text;

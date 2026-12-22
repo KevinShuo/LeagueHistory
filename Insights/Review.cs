@@ -4,7 +4,7 @@ using System.Net;
 
 namespace League.Insights;
 
-internal static class Review
+internal static partial class Review
 {
     public static string Summary(Game game, IReadOnlyList<Game> games) => ReviewAnalysis.Local(game, games);
 
@@ -46,7 +46,7 @@ internal static class Review
     };
 
     public static void Show(FormMain owner, Game game, IReadOnlyList<Game> games, bool live,
-        Archive? archive = null, Profile? profile = null)
+        Archive? archive = null, Profile? profile = null, Form? taskList = null, PracticePlan? link = null)
     {
         using var dialog = Dialog("联盟视界 · 赛后复盘", owner.NightMode);
         var screen = Screen.FromControl(owner).WorkingArea;
@@ -56,7 +56,6 @@ internal static class Review
         dialog.ClientSize = new Size(Math.Min(size.Width, screen.Width - 28), Math.Min(size.Height, screen.Height - 60));
         Controls.ThemeDrawing.Caption(dialog,owner.NightMode);
         using var cancellation = new CancellationTokenSource();
-        dialog.FormClosing += (_, _) => cancellation.Cancel();
         var account = FormMain.Globals.CurrentPuuid;
         var region = FormMain.Globals.sgpClient.SgpServerId;
         bool CanReplay() => live && (profile == null || owner.Live(profile)) &&
@@ -82,37 +81,80 @@ internal static class Review
         string local = Summary(game, games);
         report.Text = local + "\r\n\r\nAI 复盘可根据结算数据选择练习重点，仅在确认后联网。";
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-        var toggle = ActionButton(actions, "比赛时间线");
-        var fetch = ActionButton(actions, "重新读取");
+        var fetch = ActionButton(actions, "读取时间线");
         var import = ActionButton(actions, "导入 JSON");
         var forget = ActionButton(actions, "删除时间线");
         fetch.Visible = forget.Visible = false;
         var ai = ActionButton(actions, "AI 复盘");
-        ActionButton(actions, "多局教练").Click += (_, _) => Coach.Show(owner, games, dialog);
+        var coach = ActionButton(actions, "多局教练");
+        coach.Click += (_, _) => Coach.Show(owner, games, dialog);
+        var bookmark = ActionButton(actions, "添加书签");
+        var favorite = ActionButton(actions, "收藏事件");
         var replay = ActionButton(actions, "下载录像");
         var seek = ActionButton(actions, "定位录像");
         seek.Visible = false;
         var share = ActionButton(actions, "分享长图");
+        var export = ActionButton(actions, "导出报告");
         var status = new Label { Dock = DockStyle.Bottom, Height = owner.LogicalToDeviceUnits(32),
             AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Studio.Muted(owner.NightMode),
             Text = "读取或导入后，解析的时间线将保存在本地档案。可单独删除。" };
-        var body = new Panel { Dock = DockStyle.Fill };
-        body.Controls.Add(report);
+        var body = new ReviewWorkbench(game, games, archive, profile, owner.NightMode);
+        body.Summary.Controls.Add(report);
+        body.Message += text => status.Text = text;
+        bookmark.Click += (_, _) => body.Bookmark();
+        favorite.Click += (_, _) => body.Favorite();
+        if (taskList != null) body.Tabs.SelectedTab = body.Notes;
+        if (link != null) body.Link(link);
+        dialog.FormClosing += (_, e) =>
+        {
+            if (body.Dirty && !body.Save() && League.Controls.Notice.Show(dialog,
+                "私人笔记未能保存。是否放弃未保存的修改并关闭？", "复盘笔记", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+            cancellation.Cancel();
+        };
         dialog.Controls.AddRange([body, header, actions, status]);
         TimelineView? timeline = null;
         HttpClient? replayClient = null;
         CancellationTokenSource? seeking = null;
         bool stored = false;
         bool Closed() => dialog.IsDisposed || cancellation.IsCancellationRequested;
-        void ShowTimeline(bool visible)
+        void UpdateActions()
         {
-            if (timeline != null) timeline.Visible = visible;
-            report.Visible = !visible;
-            toggle.Text = visible ? "结算报告" : "比赛时间线";
-            fetch.Visible = visible && live;
-            seek.Visible = visible && replayClient != null;
-            forget.Visible = visible && stored;
+            bool selected = body.Tabs.SelectedTab == body.Playback;
+            fetch.Text = timeline == null ? "读取时间线" : "重新读取";
+            fetch.Visible = selected && live;
+            import.Visible = selected;
+            bookmark.Visible = favorite.Visible = selected && timeline != null && body.HasArchive;
+            seek.Visible = selected && replayClient != null && timeline != null;
+            forget.Visible = selected && stored;
+            ai.Visible = share.Visible = coach.Visible = body.Tabs.SelectedTab == body.Summary;
+            export.Visible = !selected;
+            replay.Visible = selected || body.Tabs.SelectedTab == body.Summary || body.Tabs.SelectedTab == body.Visual;
         }
+        body.Tabs.SelectedIndexChanged += (_, _) => UpdateActions();
+        bool requestedHistory = false;
+        body.Tabs.SelectedIndexChanged += async (_, _) =>
+        {
+            if (body.Tabs.SelectedTab != body.HistoryPage || requestedHistory ||
+                archive == null || profile == null || game.Role is "" or "未知") return;
+            requestedHistory = true;
+            var previous = ReviewReport.History(game,games).Where(g => g.Role == game.Role).ToArray();
+            try
+            {
+                var saved = await Task.Run(() => archive.ReadTimelines(profile,previous),cancellation.Token);
+                if (!Closed()) body.SetHistory(saved);
+            }
+            catch (Exception)
+            {
+                requestedHistory = false;
+                if (!Closed()) status.Text = "读取同英雄历史时间线失败，仍可查看结算对照。";
+            }
+        };
+        UpdateActions();
         async Task Seek(int second)
         {
             if (Closed() || replayClient == null) return;
@@ -138,22 +180,22 @@ internal static class Review
         void Busy(bool value)
         {
             fetch.Enabled = live && !value;
-            import.Enabled = toggle.Enabled = forget.Enabled = ai.Enabled = !value;
+            import.Enabled = forget.Enabled = ai.Enabled = export.Enabled = !value;
         }
         void Present(Timeline source, string label, bool open)
         {
-            timeline?.Dispose();
-            timeline = new TimelineView(source, owner.NightMode, label);
+            timeline = new TimelineView(source, owner.NightMode, label, game.MapId);
             timeline.ReplayRequested += async second => await Seek(second);
-            body.Controls.Add(timeline);
-            ShowTimeline(open);
+            body.Attach(timeline);
+            if (open) body.Tabs.SelectedTab = body.Playback;
+            UpdateActions();
             var location = stored ? "已保存在本地档案，可单独删除。" : "本地保存失败，仅本次窗口可见。";
             status.Text = $"{label}    ·    {source.Frames.Count} 个采样，{source.Events.Count} 条事件。{location}";
         }
         dialog.Shown += async (_, _) =>
         {
             report.Select(0, 0);
-            toggle.Focus();
+            body.Tabs.Focus();
             if (archive == null || profile == null) return;
             Busy(true);
             try
@@ -226,11 +268,21 @@ internal static class Review
             }
             finally { if (!Closed()) Busy(false); }
         }
-        toggle.Click += async (_, _) =>
+        export.Click += (_, _) =>
         {
-            if (timeline == null && !live) import.PerformClick();
-            else if (timeline == null) await Load(null);
-            else ShowTimeline(!timeline.Visible);
+            using var picker = new SaveFileDialog
+            {
+                Title = "导出本地统计报告（不含私人记录与 AI 内容）",
+                Filter = "UTF-8 文本 (*.txt)|*.txt", FileName = $"联盟视界_复盘_{game.At:yyyyMMdd_HHmm}.txt"
+            };
+            if (picker.ShowDialog(dialog) != DialogResult.OK) return;
+            try
+            {
+                ReviewReport.Export(picker.FileName, game, games, timeline?.Data);
+                status.Text = "已导出结算、阶段分析和同英雄对照，不含私人记录和 AI 内容。";
+            }
+            catch (InvalidDataException ex) { status.Text = ex.Message; }
+            catch (Exception) { status.Text = "无法导出报告，请检查目录权限与可用空间。"; }
         };
         fetch.Click += async (_, _) => await Load(null);
         import.Click += async (_, _) =>
@@ -242,7 +294,7 @@ internal static class Review
         forget.Click += async (_, _) =>
         {
             if (archive == null || profile == null || League.Controls.Notice.Show(dialog,
-                "将删除本地档案和自动备份中的本局时间线，保留结算记录和导入源文件。是否继续？",
+                "将删除本地档案和自动备份中的本局时间线，保留结算、私人书签、事件收藏、分类、笔记及导入源文件。是否继续？",
                 "删除时间线", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Busy(true);
             try
@@ -250,10 +302,10 @@ internal static class Review
                 await Task.Run(() => archive.DeleteTimeline(profile, game));
                 if (Closed()) return;
                 seeking?.Cancel();
-                timeline?.Dispose();
+                body.Attach(null);
                 timeline = null;
                 stored = false;
-                ShowTimeline(false);
+                UpdateActions();
                 report.Text = local;
                 status.Text = "本局时间线已删除，可重新读取或导入。";
             }
@@ -282,7 +334,7 @@ internal static class Review
                 "确认 AI 复盘", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes) return;
             Busy(true);
-            ShowTimeline(false);
+            body.Tabs.SelectedTab = body.Summary;
             report.Text = local + "\r\n\r\n正在分析结算数据…";
             string answer;
             try
@@ -292,7 +344,7 @@ internal static class Review
             catch (Exception ex) { answer = AnalysisFailure(ex); }
             if (dialog.IsDisposed || cancellation.IsCancellationRequested) return;
             report.Text = local + "\r\n\r\n" + answer;
-            ShowTimeline(false);
+            if (body.Tabs.SelectedTab != body.Summary) status.Text = "AI 复盘已结束，请在结算报告中查看结果。";
             report.SelectionStart = report.TextLength;
             report.ScrollToCaret();
             Busy(false);
@@ -348,7 +400,7 @@ internal static class Review
                 }
             }
         };
-        dialog.ShowDialog(owner);
+        dialog.ShowDialog(taskList ?? owner);
     }
 
     public static void Share(IWin32Window owner, IReadOnlyList<Game> games, string title)

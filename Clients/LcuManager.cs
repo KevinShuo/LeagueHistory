@@ -105,6 +105,17 @@ namespace League.Clients
             return Task.CompletedTask;
         }
 
+        private TaskCompletionSource _wake=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _resetRequested;
+        internal void RequestReconnect()
+        {
+            Interlocked.Exchange(ref _resetRequested,1);
+            Interlocked.Exchange(ref _wake,new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+            try { _ws?.Abort(); }
+            catch (ObjectDisposedException) { }
+            _ = StartAsync();
+        }
+
         public void Stop()
         {
             lock (_lock)
@@ -127,6 +138,8 @@ namespace League.Clients
             {
                 try
                 {
+                    if (Interlocked.Exchange(ref _resetRequested,0) != 0)
+                        await EnterDisconnectedAsync("用户重新连接");
                     // 凭证：Ux 命令行 或 缓存（有凭证 ≠ 已连接，只是可以去试）
                     if (!await TryGetCredentialsAsync())
                     {
@@ -210,7 +223,7 @@ namespace League.Clients
                     await Task.Delay(200);
                     await QueryCurrentPhaseAsync();
 
-                    await ReceiveLoopWithHeartbeatAsync();
+                    if (Volatile.Read(ref _resetRequested)==0) await ReceiveLoopWithHeartbeatAsync();
                 }
                 catch (OperationCanceledException)
                 {
@@ -608,10 +621,12 @@ namespace League.Clients
         {
             try
             {
-                if (_cts != null)
-                    await Task.Delay(ms, _cts.Token);
-                else
-                    await Task.Delay(ms);
+                // Manual reconnect should also interrupt the backoff while no socket exists.
+                using var wake=CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? CancellationToken.None);
+                var signal=Volatile.Read(ref _wake);
+                if(Volatile.Read(ref _resetRequested)==0)
+                    await Task.WhenAny(Task.Delay(ms,wake.Token),signal.Task);
+                wake.Cancel();
             }
             catch (OperationCanceledException) { }
         }

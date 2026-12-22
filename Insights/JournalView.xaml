@@ -4,44 +4,13 @@
  Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource InkBrush}"
  FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
  <UserControl.Resources>
-  <Style TargetType="ScrollBar">
-   <Setter Property="Width" Value="9"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
-    <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb>
-     <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Margin="1" Background="{DynamicResource LineBrush}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb>
-    </Track.Thumb></Track>
-   </ControlTemplate></Setter.Value></Setter>
-  </Style>
-  <Style TargetType="Button">
-   <Setter Property="Cursor" Value="Hand"/>
-   <Setter Property="Background" Value="{DynamicResource TileBrush}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
-   <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
-   <Setter Property="Padding" Value="14,8"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-    <Border x:Name="Face" CornerRadius="4" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-     BorderThickness="1" Padding="{TemplateBinding Padding}">
-     <ContentPresenter VerticalAlignment="Center"/>
-    </Border>
-    <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".7"/></Trigger>
-    </ControlTemplate.Triggers>
-   </ControlTemplate></Setter.Value></Setter>
-  </Style>
-  <Style TargetType="TextBlock" x:Key="NoteText">
-   <Setter Property="Foreground" Value="{DynamicResource DimBrush}"/><Setter Property="FontSize" Value="12"/>
-   <Setter Property="Margin" Value="0,5,0,0"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-  </Style>
-  <Style TargetType="TextBlock" x:Key="StrongText">
-   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="15"/>
-   <Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
-  </Style>
+  <ResourceDictionary Source="/League;component/Insights/AnalysisStyles.xaml"/>
  </UserControl.Resources>
  <Grid Margin="24,20" MaxWidth="1480">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
   <DockPanel>
    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button Click="Tasks" Content="复盘任务" Margin="0,0,8,0"/>
     <Button Content="多局教练" Click="CoachClick" Margin="0,0,10,0"/>
     <Button Content="同步与收藏" Click="More"/>
    </StackPanel>
@@ -51,6 +20,8 @@
    </StackPanel>
   </DockPanel>
   <DockPanel Grid.Row="1" Margin="0,19,0,15">
+   <Button x:Name="NextPage" Content="下一页" Click="Next" DockPanel.Dock="Right" Margin="8,0,0,0" Visibility="Collapsed"/>
+   <Button x:Name="PrevPage" Content="上一页" Click="Prev" DockPanel.Dock="Right" Margin="8,0,0,0" Visibility="Collapsed"/>
    <Button Content="重置" Click="Reset" DockPanel.Dock="Right" Margin="10,0,0,0"/>
    <Button x:Name="Result" Content="全部结果" Click="Cycle" DockPanel.Dock="Right" Margin="10,0,0,0"/>
    <Border CornerRadius="4" Background="{DynamicResource TileBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
@@ -64,14 +35,29 @@
     </DockPanel>
    </Border>
   </DockPanel>
-  <ListBox Grid.Row="2" x:Name="Rows" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+  <DockPanel Grid.Row="2">
+   <StackPanel DockPanel.Dock="Top" x:Name="Compare" Visibility="Collapsed" Margin="0,0,0,10">
+    <DockPanel>
+     <Button DockPanel.Dock="Right" Content="关闭本页" Click="CloseTab"/>
+     <Button DockPanel.Dock="Right" Margin="0,0,8,0" Content="完整复盘" Click="Details"/>
+     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="Sheets" Orientation="Horizontal"/>
+     </ScrollViewer>
+    </DockPanel>
+    <ScrollViewer MaxHeight="126" VerticalScrollBarVisibility="Auto" Margin="4,8,4,4">
+     <TextBlock x:Name="Excerpt" TextWrapping="Wrap" LineHeight="21"/>
+    </ScrollViewer>
+   </StackPanel>
+  <ListBox x:Name="Rows" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
    VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
    <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter>
     <Setter Property="Focusable" Value="False"/>
    </Style></ListBox.ItemContainerStyle>
    <ListBox.ItemTemplate><DataTemplate>
-    <Button Click="Open" Padding="0" Margin="0,0,6,9" ToolTip="查看单局复盘与录像">
+    <DockPanel Margin="0,0,6,9">
+    <Button Click="Pin" Content="＋" FontSize="17" Padding="7,0" Margin="5,0,0,0" ToolTip="在复盘标签页中对照" DockPanel.Dock="Right"/>
+    <Button Click="Open" Padding="0" ToolTip="查看单局复盘与录像">
      <Grid Height="82">
       <Grid.ColumnDefinitions>
        <ColumnDefinition Width="4"/><ColumnDefinition Width="76"/><ColumnDefinition Width="1.35*"/>
@@ -117,8 +103,10 @@
       <TextBlock Grid.Column="6" Text="›" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
      </Grid>
     </Button>
+    </DockPanel>
    </DataTemplate></ListBox.ItemTemplate>
   </ListBox>
+  </DockPanel>
   <TextBlock Grid.Row="2" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" TextWrapping="Wrap"
    Foreground="{DynamicResource DimBrush}" FontSize="15"/>
  </Grid>

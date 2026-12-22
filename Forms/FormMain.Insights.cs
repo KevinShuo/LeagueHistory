@@ -15,7 +15,10 @@ public partial class FormMain
     private Dashboard? _dashboard;
     private readonly SemaphoreSlim _storage = new(1);
     private string _phase = "";
-    private int _endSequence;
+    private CancellationTokenSource? _summary;
+    private (string Key, PostGameTarget Target, bool DisconnectedInGame)? _pendingReport;
+    private bool _playing;
+    private HashSet<long>? _beforeGame;
     private long _currentGame;
     private string[] _lobby = [];
     private int _lobbyVersion;
@@ -50,6 +53,7 @@ public partial class FormMain
     {
         Disposed += (_, _) =>
         {
+            _summary?.Cancel();
             _overlayTimer.Dispose();
             _window?.Dispose();
         };
@@ -78,11 +82,20 @@ public partial class FormMain
                 if (_overlayTimer.Interval != interval) _overlayTimer.Interval = interval;
                 if (!layout.Enabled || _activeProfile == null ||
                     _phase is not ("ChampSelect" or "InProgress" or "GameStart") ||
-                    !BattleWindow.Held(layout.Shortcut))
+                    !BattleWindow.ShowRequested(layout,out bool switchDown))
                 {
+                    _layoutKeyDown = false;
                     if (_window?.Visible == true) _window.Hide();
                     return;
                 }
+                if (switchDown && !_layoutKeyDown)
+                {
+                    _layoutKeyDown = true;
+                    int slot = OverlayIntel.Next(layout,Screen.FromControl(this).WorkingArea);
+                    if (slot != layout.Slot) SaveBattleLayout(_activeProfile,layout with { Slot = slot });
+                    layout = _liveData.Layout;
+                }
+                _layoutKeyDown = switchDown;
                 if (_window == null || _window.IsDisposed) _window = new BattleWindow();
                 _window.Display(layout, BattleRows);
             };
@@ -108,6 +121,9 @@ public partial class FormMain
         string key = server + "/" + id;
         if (_activeProfile?.Key != key)
         {
+            CloseDraftSimulator();
+            _summary?.Cancel();
+            _playing = _phase == "InProgress";
             Caching.MatchCache.ClearAll();
             _matchQueryProcessor?.ClearPlayerMatchCache();
             _liveData = ArchiveData.Empty;
@@ -117,6 +133,16 @@ public partial class FormMain
             _currentGame = 0;
             _activeProfile = new Profile(key, $"{name} · {server}");
             _dashboard?.Switch(_activeProfile);
+            if (_dashboard?.SelectedProfile?.Key == key) UpdateLive(_activeProfile, _dashboard.Selection);
+            _beforeGame = _playing ? _liveData.Games.Select(g => g.Id).ToHashSet() : null;
+            if (_pendingReport is { } pending && pending.Key == key &&
+                DateTime.Now - pending.Target.Ended < TimeSpan.FromMinutes(10))
+            {
+                if (_playing && pending.DisconnectedInGame) _currentGame = pending.Target.Id;
+                else if (_playing) _pendingReport = null;
+                else _ = AwaitSummary(_activeProfile, pending.Target);
+            }
+            else _pendingReport = null;
             RefreshBadges();
         }
         return _activeProfile;
@@ -125,6 +151,12 @@ public partial class FormMain
     private void DisconnectArchive()
     {
         if (InvokeRequired) { if (IsHandleCreated) BeginInvoke(DisconnectArchive); return; }
+        if (_playing && _currentGame > 0 && _activeProfile != null)
+            _pendingReport = (_activeProfile.Key, new(_currentGame, DateTime.Now, []), true);
+        _beforeGame = null;
+        _playing = false;
+        _summary?.Cancel();
+        CloseDraftSimulator();
         _activeProfile = null;
         Globals.CurrentPuuid = null;
         Globals.CurrentSummonerName = null;
@@ -134,7 +166,6 @@ public partial class FormMain
         _lobbyVersion++;
         _phase = "";
         UpdateDraft(null);
-        _endSequence++;
         _window?.Hide();
         _liveData = ArchiveData.Empty;
         _meetingCounts.Clear();
@@ -142,12 +173,14 @@ public partial class FormMain
         RefreshBadges();
     }
 
+    internal string AssignedLane=>_draftState.Lane;
     internal bool Live(Profile p) => p.Key == _activeProfile?.Key;
     internal void UpdateLive(Profile profile, ArchiveData data)
     {
         if (!Live(profile)) return;
+        if (!ReferenceEquals(data.Games,_liveData.Games))
+            _meetingCounts = data.Games.SelectMany(g => g.Peers).CountBy(p => p.Id).ToDictionary();
         _liveData = data;
-        _meetingCounts = data.Games.SelectMany(g => g.Peers).CountBy(p => p.Id).ToDictionary();
         _window?.Hide();
         RefreshBadges();
     }
@@ -159,17 +192,21 @@ public partial class FormMain
         try
         {
             if (!ReferenceEquals(profile, _activeProfile)) return;
-            var data = await Task.Run(() =>
+            var delta = await Task.Run(() =>
             {
                 var games = Game.Read(rows, profile.Key.Split('/')[1]);
                 if (games.Count > 0 || ranks != null || roster != null) _archive.Write(profile, games, ranks: ranks, roster: roster);
-                return _archive.Load(profile.Key);
+                var ids = games.Select(g => g.Id);
+                if (roster != null) ids = ids.Append(roster.Match);
+                return _archive.Delta(profile.Key,ids,ranks != null);
             });
             if (!IsDisposed && ReferenceEquals(profile, _activeProfile))
             {
                 void Apply()
                 {
                     if (IsDisposed || !ReferenceEquals(profile, _activeProfile)) return;
+                    var data = delta.Apply(_liveData);
+                    if (ReferenceEquals(data,_liveData)) return;
                     UpdateLive(profile, data);
                     _dashboard?.Receive(profile, data);
                 }
@@ -184,52 +221,74 @@ public partial class FormMain
     {
         if (IsDisposed || !IsHandleCreated) return;
         if (InvokeRequired) { BeginInvoke(() => InsightPhase(phase)); return; }
-        var wasPlaying = _phase == "InProgress";
         _phase = phase;
         if (phase != "ChampSelect") UpdateDraft(null);
         if (phase is "Matchmaking" or "Lobby" or "None")
         {
             _lobby = [];
             _lobbyVersion++;
-            if (phase == "Matchmaking") _currentGame = 0;
+            if (phase == "Matchmaking")
+            {
+                _currentGame = 0;
+                _playing = false;
+                _beforeGame = null;
+                if (_pendingReport is { } waiting) _pendingReport = (waiting.Key,waiting.Target,false);
+            }
         }
         if (phase is "Matchmaking" or "ReadyCheck" && _activeProfile is { } live && _lobby.Length == 0)
             _ = CaptureLobby(live, ++_lobbyVersion);
-        if (phase == "InProgress") _endSequence++;
-        if (phase == "ChampSelect") Globals.CurrGameMod = null;
-        if (wasPlaying && phase is "PreEndOfGame" or "EndOfGame" or "WaitingForStats" or "Lobby" or "None")
+        if (phase == "InProgress")
         {
+            if (!_playing) _beforeGame = _liveData.Games.Select(g => g.Id).ToHashSet();
+            if (_currentGame == 0 && _pendingReport is { DisconnectedInGame: true } resumed)
+                _currentGame = resumed.Target.Id;
+            _playing = true;
+            _summary?.Cancel();
+            _pendingReport = null;
+            _dashboard?.CancelReport();
+        }
+        if (phase == "ChampSelect") Globals.CurrGameMod = null;
+        if (_playing && phase is "PreEndOfGame" or "EndOfGame" or "WaitingForStats" or "Lobby" or "None" or "GameEnd")
+        {
+            _playing = false;
             _window?.Hide();
             Globals.CurrGameMod = null;
-            if (_activeProfile is { } p) _ = AwaitSummary(p, ++_endSequence);
+            if (_activeProfile is { } p)
+                _ = AwaitSummary(p, new(_currentGame, DateTime.Now, _currentGame > 0 ? [] : _beforeGame ?? []));
+            _beforeGame = null;
+            _currentGame = 0;
         }
     }
 
-    private async Task AwaitSummary(Profile profile, int sequence)
+    private async Task AwaitSummary(Profile profile, PostGameTarget target)
     {
-        var expected = _currentGame;
-        var before = _liveData.Games.FirstOrDefault()?.Id;
-        bool Arrived(Game? game) => game != null && (expected > 0 ? game.Id == expected :
-            game.Id != before && game.At.AddSeconds(game.Seconds) > DateTime.Now.AddMinutes(-10));
+        _summary?.Cancel();
+        using var request = new CancellationTokenSource();
+        _summary = request;
+        if (_pendingReport?.Target != target) _pendingReport = (profile.Key, target, false);
+        bool Current() => !IsDisposed && !request.IsCancellationRequested && ReferenceEquals(profile, _activeProfile);
+        async Task<IReadOnlyList<Game>> RefreshAsync(CancellationToken token)
+        {
+            var rows = await Globals.sgpClient.FetchArchiveAsync(profile.Key.Split('/')[1], 0, 10, token);
+            token.ThrowIfCancellationRequested();
+            if (Current() && rows is { Count: > 0 }) await StoreResults(profile, rows);
+            return _liveData.Games;
+        }
         try
         {
-            for (int i = 0; i < 4; i++)
-            {
-                await Task.Delay(4000 + i * 3000);
-                if (IsDisposed || sequence != _endSequence || !ReferenceEquals(profile, _activeProfile)) return;
-                var game = _liveData.Games.FirstOrDefault();
-                if (game != null && Arrived(game))
-                {
-                    _dashboard?.ReportReady(game);
-                    return;
-                }
-                var latest = await Globals.sgpClient.SgpFetchLatestMatches(profile.Key.Split('/')[1], 0, 5);
-                await StoreResults(profile, latest);
-            }
-            if (!IsDisposed && ReferenceEquals(profile, _activeProfile) &&
-                _liveData.Games.FirstOrDefault() is Game last && Arrived(last)) _dashboard?.ReportReady(last);
+            _dashboard?.AwaitReport(target);
+            var game = await target.WaitAsync(() => _liveData.Games, RefreshAsync, request.Token);
+            if (!Current()) return;
+            if (game != null) _pendingReport = null;
+            _dashboard?.FinishReport(target, game);
         }
-        catch (Exception e) { System.Diagnostics.Trace.WriteLine("赛后同步 " + e.GetType().Name); }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            Infrastructure.AppEvents.Failed("report.sync", e);
+            if (Current()) _dashboard?.FinishReport(target, null);
+        }
+        finally { if (_summary == request) _summary = null; }
     }
 
     private IEnumerable<PlayerCardControl> Cards() => tableLayoutPanel1.Controls.OfType<BorderPanel>()
@@ -280,8 +339,9 @@ public partial class FormMain
         label.ForeColor = Studio.Accent(NightMode);
         string hero = report.Hero.Split(" · ")[0];
         string extra = string.Join("  ", new[] { hero, report.Highlights }.Where(x => x.Length > 0));
-        label.Text = $" {report.Score} 分  {note?.Mark} {(n > 0 ? $"遇{n}次" : "")}  {report.Brief}" +
+        label.Text = $" {SocialLab.Reminder(note,n)}{report.Score} 分  {note?.Mark} {(n > 0 ? $"遇{n}次" : "")}  {report.Brief}" +
             (extra.Length > 0 ? $"\n {extra}" : "");
+        if (label is PlayerBadge badge) badge.SetReport(report,note,n);
         card.ArrangeCard();
         card.Explain($"{label.AccessibleDescription}\n{report.Detail}\n{_liveData.History(id)}\n{note?.Mark} {note?.Text}");
     }
@@ -307,28 +367,59 @@ public partial class FormMain
             EditCard(card);
     }
 
-    internal List<BattleRow> BattleRows()
+    internal List<BattleRow> BattleRows() => BattleRows(OverlayMode.Full);
+
+    private List<BattleRow> BattleRows(OverlayMode mode)
     {
         var rows = new List<BattleRow>();
+        int.TryParse(Globals.CurrGameMod, out int queue);
+        bool full = mode == OverlayMode.Full;
         foreach (bool ally in new[] { true, false })
         {
             var group = Cards().Where(c => c.Ally == ally && c.InsightInfo != null).ToList();
-            rows.Add(new((ally ? "我方  " : "对方  ") + Scouting.Lineup(group.Select(c => c.CurrentChampionId), Globals.resLoading.GetChampionById),
-                ally ? Color.Turquoise : Color.LightSalmon, true, null));
+            var parties = full ? group.Select(c => c.InsightInfo!.Player.GroupKey)
+                .Where(key => !string.IsNullOrWhiteSpace(key)).GroupBy(key => key)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToList() : [];
+            string lineup = full ? Scouting.Lineup(group.Select(c => c.CurrentChampionId), Globals.resLoading.GetChampionById) : "";
+            rows.Add(new((ally ? "我方  " : "对方  ") + lineup, ally ? Color.Turquoise : Color.LightSalmon, true, null));
             foreach (var c in group)
             {
                 var p = c.InsightInfo!.Player;
                 var hero = Globals.resLoading.GetChampionById(c.CurrentChampionId)?.Name ?? "待选";
                 var count = _meetingCounts.GetValueOrDefault(p.Puuid ?? "");
+                var data = OverlayData.Describe(c.InsightInfo!, c.CurrentChampionId, _liveData,
+                    Globals.CurrentPuuid, hero, c.Lane, queue, full && count > 0);
+                if (_activeProfile is { } profile)
+                {
+                    string id = data.Id;
+                    int heroId = data.HeroId;
+                    data = data with
+                    {
+                        OpenHistory = count > 0 && Game.Known(id) ? () =>
+                        {
+                            if (ReferenceEquals(profile,_activeProfile)) OpenBattleIntel(0,id);
+                        } : null,
+                        OpenSkills = heroId > 0 ? () =>
+                        {
+                            if (ReferenceEquals(profile,_activeProfile)) OpenBattleIntel(heroId,null);
+                        } : null
+                    };
+                }
+                if (!full)
+                {
+                    rows.Add(new(hero,Color.WhiteSmoke,false,() => Detail(c),data));
+                    continue;
+                }
                 var r = Analyze(c);
-                string marker = count > 0 ? $"  遇{count}次" : "";
+                int party = parties.IndexOf(p.GroupKey);
+                string marker = (party >= 0 ? $"  疑似组队{party + 1}" : "") + (count > 0 ? $"  遇{count}次" : "");
                 var color = c.lblPlayerName.LinkColor;
-                rows.Add(new($"{r.Score,3} 分   {r.Lane}  {hero} · {p.GameName}    {r.Brief}{marker}",
-                    p.IsInParty || p.GroupKey?.Length > 0 ? ControlPaint.Light(color) : Color.WhiteSmoke,
-                    false, () => Detail(c), OverlayData.Describe(c.InsightInfo!, c.CurrentChampionId, _liveData, Globals.CurrentPuuid)));
+                rows.Add(new($"{r.Score,3} 分  {r.Lane}  {hero} · {p.GameName}{marker}   {r.Brief}",
+                    party >= 0 ? ControlPaint.Light(color) : Color.WhiteSmoke,
+                    false, () => Detail(c), data));
             }
         }
-        var summary = DraftSummary();
+        var summary = full ? DraftSummary() : "";
         if (summary.Length > 0) rows.Add(new(summary,ThemeDrawing.Gold,true,null));
         return rows;
     }

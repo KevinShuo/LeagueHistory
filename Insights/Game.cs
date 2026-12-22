@@ -34,6 +34,8 @@ internal sealed record Game
     public double? Participation { get; init; }
     public double? CsMin { get; init; }
     public double? GoldMin { get; init; }
+    public int? WardsPlaced { get; init; }
+    public int? WardsKilled { get; init; }
     public double? VisionMin { get; init; }
     public double? Objectives { get; init; }
     public int? PentaKills { get; init; }
@@ -109,6 +111,7 @@ internal sealed record Game
         return new Game
         {
             PentaKills = NonNegative("pentaKills"), ChampionDamage = NonNegative("totalDamageDealtToChampions"),
+            WardsPlaced=NonNegative("wardsPlaced"), WardsKilled=NonNegative("wardsKilled"),
             Patch = patch,
             Id = g.Value<long>("gameId"), Queue = g.Value<int>("queueId"), Seconds = seconds,
             OwnerId = id, Platform = g.Value<string>("platformId") ?? "", MapId = Number(g, "mapId"),

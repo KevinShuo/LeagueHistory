@@ -65,9 +65,9 @@ public partial class FormMain
             var g = e.Graphics;
             g.Clear(header.BackColor);
             var hot = bounds.Contains(btn_search.PointToClient(Cursor.Position));
-            var fill = !btn_search.Enabled ? Muted : hot ? Color.FromArgb(160,117,53) : Color.FromArgb(135,95,42);
+            var fill = !btn_search.Enabled ? Muted : ThemeDrawing.ActionFill(NightMode, hot);
             ThemeDrawing.Box(g, bounds, fill, Px(8));
-            TextRenderer.DrawText(g, btn_search.Text, btn_search.Font, bounds, Color.White,
+            TextRenderer.DrawText(g, btn_search.Text, btn_search.Font, bounds, NightMode ? ThemeDrawing.Navy : Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             if (btn_search.Focused && ShowFocusCues)
                 ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(bounds, -3, -3));
@@ -88,6 +88,7 @@ public partial class FormMain
             local.SetBounds(header.Width-Px(118),field.Top,Px(94),field.Height);
         }
         header.Resize += (_, _) => FitSearch();
+        header.DpiChangedAfterParent += (_, _) => FitSearch();
         panelTab1.Controls.Add(header);
         panelMatchList.Dock = DockStyle.Fill;
         panelMatchList.BringToFront();
@@ -262,6 +263,7 @@ public partial class FormMain
         theme.SelectedIndex = Math.Max(0, theme.Items.IndexOf(config.Theme));
         theme.SelectedIndexChanged += (_, _) =>
         {
+            if (_syncingPreferences) return;
             config.Theme = theme.Text;
             ApplyPalette();
             SaveAppConfig();
@@ -340,6 +342,7 @@ public partial class FormMain
                 FitBlocks();
                 if (body.Visible) right.PerformLayout();
             };
+            right.DpiChangedAfterParent += (_, _) => FitBlocks();
             FitBlocks();
             right.Controls.Add(body);
             sidebar.Controls.Add(nav);
@@ -453,7 +456,7 @@ public partial class FormMain
             Block("项目与反馈", Row(label4, lk_QQGroup), Row(label5, lk_GitPro)));
 
         var accent = new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList, AccessibleName="强调色" };
-        accent.Items.AddRange(["鎏金","青玉","冰蓝"]);
+        accent.Items.AddRange(ThemeDrawing.Palettes);
         accent.SelectedIndex = Math.Max(0,accent.Items.IndexOf(config.AccentColor));
         var brightness = new NumericUpDown { Minimum=0,Maximum=100,Increment=5,Value=Math.Clamp(config.ArtworkBrightness,0,100),
             AccessibleName="首页背景亮度", Width=Px(90) };
@@ -461,23 +464,33 @@ public partial class FormMain
             AccessibleName="阅读缩放", Width=Px(90) };
         var motion = new CheckBox { Text="首页切换动画",Checked=config.EnableMotion };
         var compact = new CheckBox { Text="启动时折叠导航",Checked=config.CompactRail };
+        var acceleration = new CheckBox { Text="允许 WPF 硬件加速（重启生效）",Checked=config.HardwareAcceleration };
+        acceleration.CheckedChanged += (_,_) =>
+        {
+            if (_syncingPreferences) return;
+            config.HardwareAcceleration = acceleration.Checked;
+            SaveAppConfig();
+        };
         var diagnostics = new Button { Text="打开运行诊断" };
         diagnostics.Click += (_,_) => Diagnostics();
-        AddGroup("外观与诊断","颜色 背景 字号 动画 性能 缓存 备份 健康",() =>
+        AddGroup("外观与诊断","颜色 背景 字号 动画 性能 缓存 备份 健康 硬件 加速 渲染",() =>
         {
             accent.SelectedIndex=0;
             motion.Checked=true;
             compact.Checked=false;
+            acceleration.Checked=defaults.HardwareAcceleration;
             brightness.Value=defaults.ArtworkBrightness;
             scale.Value=defaults.ReadingScale;
         },Block("主题与导航",
-            Row(new Label { Text="强调色" },new ThemeChoices(accent,Px(86),Px(34))),
-            Row(motion,compact)),
+            Row(new Label { Text="强调色" },ThemeChoices.Accents(accent,DeviceDpi)),
+            Row(motion,compact),
+            Row(acceleration,new Label { Text="可改善切页流畅度，部分显卡会占用更多内存。" })),
             Block("背景与阅读",Row(new Label { Text="首页原画亮度" },brightness,new Label { Text="%" }),
                 Row(new Label { Text="首页、成长与复盘列表缩放" },scale,new Label { Text="%" })),
             Block("运行状态与本地维护",Row(diagnostics,new Label { Text="按住 Shift 启动安全模式，可恢复每日快照。" })));
         void UpdateAppearance(object? sender,EventArgs e)
         {
+            if (_syncingPreferences) return;
             config.AccentColor = accent.Text;
             config.EnableMotion = motion.Checked;
             config.ArtworkBrightness = (int)brightness.Value;
@@ -492,6 +505,15 @@ public partial class FormMain
         compact.CheckedChanged += UpdateAppearance;
         brightness.ValueChanged += UpdateAppearance;
         scale.ValueChanged += UpdateAppearance;
+        _syncPreferenceControls = () =>
+        {
+            theme.SelectedItem = config.Theme;
+            accent.SelectedItem = config.AccentColor;
+            brightness.Value = config.ArtworkBrightness;
+            scale.Value = config.ReadingScale;
+            motion.Checked = config.EnableMotion;
+            compact.Checked = config.CompactRail;
+        };
 
         tabControl1.Dispose();
         tabPage3.Controls.Add(right);

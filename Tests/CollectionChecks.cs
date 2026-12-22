@@ -102,9 +102,9 @@ internal static class CollectionChecks
         browser.Size = browser.MinimumSize;
         // DoEvents-only tests have no Application.Run loop to maintain the UI context
         // between modeless forms. Inventory continuations must run on the control thread.
-        using var context = new WindowsFormsSynchronizationContext();
         var previous = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(context);
+        if(previous is not WindowsFormsSynchronizationContext)
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         try
         {
             browser.Show();

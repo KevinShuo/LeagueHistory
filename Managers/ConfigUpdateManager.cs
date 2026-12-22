@@ -45,7 +45,7 @@ namespace League.Managers
 
         public async Task CheckForUpdates()
         {
-            var local = VersionInfo.Parse(VersionInfo.GetLocalVersion());
+            var local = VersionInfo.DisplayVersion;
             var endpoints = new[]
             {
                 ("Gitee","https://gitee.com/api/v5/repos/annals-code/LeagueHistory-Update/releases/latest"),
@@ -60,7 +60,7 @@ namespace League.Managers
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     var release = JObject.Parse(await http.GetStringAsync(url,timeout.Token));
                     var next = VersionInfo.Parse(release.Value<string>("tag_name") ?? "");
-                    if (next <= local || next.Build < 0 || release.Value<bool>("prerelease")) continue;
+                    if (!VersionInfo.IsUpgrade(next) || next.Build < 0 || release.Value<bool>("prerelease")) continue;
                     pending = next;
                     var file = (release["assets"] as JArray)?.OfType<JObject>()
                         .FirstOrDefault(a => a.Value<string>("name")?.Equals("LeagueHistory-win-x64.zip",StringComparison.OrdinalIgnoreCase) == true);

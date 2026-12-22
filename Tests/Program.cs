@@ -21,6 +21,15 @@ internal static class Program
     {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         League.Program.ConfigureDesktop();
+        System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
+        PreferenceChecks.Run();
+        ThemeSixChecks.Run();
+        SixChecks.Run();
+        DevelopmentChecks.Run();
+        HeroLabChecks.Run();
+        TrainingChecks.Run();
+        SocialLabChecks.Run();
+        AssistantChecks.Run();
         DesktopChecks.Run();
         InfrastructureChecks.Run();
         ConfigChecks.Run();
@@ -150,12 +159,17 @@ internal static class Program
 
     private static void Smoke(Archive db, Profile p)
     {
+        // Standalone DoEvents loops may have restored a plain SynchronizationContext.
+        // Match Application.Run so async UI continuations stay on the STA.
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         using var form = new FormMain();
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         var type = form.GetType();
         var load = type.GetMethod("FormMain_Load", flags)!;
         form.Load -= (EventHandler)load.CreateDelegate(typeof(EventHandler), form);
         CheckHomeBrushes(new HomeView(form,db,_ => { }), "before first presentation");
+        // Start from the opposite setting to verify workspace initialization.
+        System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.Default;
         // Match production startup order while keeping the archive and client isolated.
         form.Load += (_, _) =>
         {
@@ -173,6 +187,8 @@ internal static class Program
         var home = (HomeView)nav.TabPages[4].Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
         Check(nav.SelectedIndex == 4 && home.IsLoaded && home.ActualWidth > 0, "WPF startup on form load");
         CheckHomeBrushes(home, "on first render with no profile");
+        Check(System.Windows.Media.RenderOptions.ProcessRenderMode==System.Windows.Interop.RenderMode.SoftwareOnly,
+            "默认使用低内存渲染，避免显卡驱动为普通桌面控件预分配大块内存");
         nav.SelectedTab = page;
         dash.Switch(p);
         dash.Palette();
@@ -191,6 +207,12 @@ internal static class Program
         nav.SelectedIndex = 4;
         Application.DoEvents();
         CheckHomeBrushes(home, "on dark home");
+        form.GetAppConfig().HomeModules="recent,-metrics,banner";
+        home.Present(p,dash.Selection,false);
+        Check(home.Modules.Children.IndexOf(home.Recent)==1 && home.MetricTiles.Visibility==System.Windows.Visibility.Collapsed,
+            "首页模块重排与隐藏");
+        form.GetAppConfig().HomeModules="banner,metrics,recent";
+        home.Present(p,dash.Selection,false);
         Check(((HomeModel)home.DataContext).Games.Length == 5, "WPF home model and navigation");
         void HomeShot(string name,System.Windows.FrameworkElement? element = null)
         {
@@ -217,6 +239,30 @@ internal static class Program
             frame.Save(Path.Combine(output,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
         }
         HomeShot("home");
+        using (var desk=new AbilityDesk(form,db,p,dash.Selection))
+        {
+            desk.StartPosition=FormStartPosition.Manual;
+            desk.Location=new(-32000,-32000);
+            var metrics=desk.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<ListView>().Single();
+            using var watch=new System.Windows.Forms.Timer { Interval=30 };
+            var until=DateTime.UtcNow.AddSeconds(8);
+            int count=0, linked=0;
+            watch.Tick+=(_,_)=>
+            {
+                if(metrics.Items.Count==0 && desk.LoadFailure==null && DateTime.UtcNow<until)return;
+                watch.Stop();
+                count=metrics.Items.Count;
+                linked=desk.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<Panel>()
+                    .SelectMany(p=>p.Controls.OfType<ListBox>()).Single().Items.Count;
+                if(count>0)DevelopmentChecks.Capture(desk,"ability");
+                desk.Close();
+            };
+            watch.Start();
+            desk.ShowDialog(form);
+            if(desk.LoadFailure!=null)throw new InvalidOperationException("ability",desk.LoadFailure);
+            Check(count==18,"能力中心可查看八维统计、曲线与有效样本");
+            Check(linked>0,"缺少对位时间线时默认选中有原局的指标");
+        }
         var fold = form.Controls.Find("ToggleRail",true).OfType<Button>().FirstOrDefault();
         var rail = form.Controls.Find("growth",true).Single().Parent!;
         int wide = rail.Width;
@@ -225,13 +271,55 @@ internal static class Program
             "compact navigation preserves accessible names");
         fold!.PerformClick();
         Check(rail.Width == wide, "expanded navigation");
+        bool found=false;
+        form.BeginInvoke(() =>
+        {
+            var search=Application.OpenForms.Cast<Form>().First(f=>f.Text=="搜索与快捷操作");
+            search.Controls.OfType<TextBox>().Single().Text="英雄生涯";
+            var results=search.Controls.OfType<ListBox>().Single();
+            found=results.Items.Count==1 && results.Items[0]!.ToString()!.Contains("英雄生涯");
+            search.Close();
+        });
+        type.GetMethod("PaletteSearch",flags)!.Invoke(form,null);
+        Check(found,"全局搜索按名称定位英雄生涯");
         var route = type.GetMethod("Route", flags)!;
+        route.Invoke(form,["assistant"]);
+        Application.DoEvents();
+        Check(nav.SelectedTab?.Text == "战绩助手","战绩助手独立页面可导航");
+        var assistant = (AssistantView)nav.SelectedTab!.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+        assistant.Question.Text = "最近20场中路有哪些退步";
+        void Click(System.Windows.Controls.Button button) =>
+            button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Click(assistant.Ask);
+        Check(assistant.Rows.Items.Count > 0 && assistant.Adopt.IsEnabled, "助手本地查询与分组建议");
+        Click(assistant.Adopt);
+        Check(db.Training(p.Key).Active.Length == 1 && assistant.Plans.Items.Count == 1, "采纳训练后立即展示当前计划");
+        assistant.Rows.BeginAnimation(System.Windows.UIElement.OpacityProperty,null);
+        HomeShot("assistant",assistant);
+        Click(assistant.Density);
+        Check(db.Training(p.Key).CompactAnalysis,"分析布局按档案保存");
+        Click(assistant.Density);
         route.Invoke(form,["journal"]);
         Application.DoEvents();
         Check(nav.SelectedIndex > 4 && nav.SelectedTab!.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Any(),
             "local WPF match browser route");
         var journal = (JournalView)nav.SelectedTab!.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
         HomeShot("journal",journal);
+        form.OpenJournal("最近20场");
+        Check(journal.Rows.Items.Count==20,"首页指标跳转近期复盘");
+        form.OpenJournal("");
+        var sample=dash.Selection.Games[0];
+        var batch=Enumerable.Range(0,212).Select(i=>sample with {Id=i+1}).ToList();
+        journal.Present(p,dash.Selection with { Games=batch });
+        Check(journal.Rows.Items.Count==100 && journal.NextPage.IsEnabled,"长列表仅创建当页复盘卡片");
+        Click(journal.NextPage);
+        Click(journal.NextPage);
+        Check(journal.Rows.Items.Count==12 && !journal.NextPage.IsEnabled,"复盘分页保留尾页");
+        journal.PinMatch(1); journal.PinMatch(2); journal.PinMatch(1);
+        Check(journal.Sheets.Children.Count==2 && journal.Excerpt.Text.Length>0,"复盘标签页去重和对照");
+        journal.Present(null,ArchiveData.Empty);
+        Check(journal.Sheets.Children.Count==0 && journal.Excerpt.Text=="","清除复盘标签与摘要");
+        journal.Present(p,dash.Selection);
         journal.Filter.Text = "安妮";
         Check(journal.Rows.Items.Count == 4,"local filter by champion");
         journal.Filter.Text = "";
@@ -247,6 +335,7 @@ internal static class Program
         route.Invoke(form,["career"]);
         Check(nav.SelectedIndex == 3 && dash.Section == 5, "career archive shortcut");
         route.Invoke(form,["home"]);
+        Check(((HomeModel)home.DataContext).PlanSummary.Contains("中路"),"首页展示已采纳的个人计划");
         form.Controls.Find("growth",true).OfType<Button>().Single().PerformClick();
         HomeShot("growth");
         Check(((HomeModel)home.DataContext).Title == "成长中心", "career view");
@@ -280,6 +369,41 @@ internal static class Program
         Descendants(appearance).OfType<Button>().Single(b => b.Text == "外观与诊断").PerformClick();
         Capture("personalize");
         Check(Descendants(nav.TabPages[2]).Any(c => c.Visible && c.AccessibleName=="阅读缩放"),"personalization section");
+        if(int.TryParse(Environment.GetEnvironmentVariable("LEAGUE_SOAK_SECONDS"),out int seconds) && seconds>0)
+            Endurance.Run(form,dash,p,destination=>route.Invoke(form,[destination]),seconds);
+        if (Environment.GetEnvironmentVariable("LEAGUE_BENCHMARK")=="1")
+        {
+            var timings=new List<double>();
+            var watch=new System.Diagnostics.Stopwatch();
+            foreach(var i in Enumerable.Range(0,6))
+            foreach(var destination in new[]{"home","journal","assistant","growth"})
+            {
+                watch.Restart();
+                route.Invoke(form,[destination]);
+                Application.DoEvents();
+                if(i>0) timings.Add(watch.Elapsed.TotalMilliseconds);
+            }
+            var process=System.Diagnostics.Process.GetCurrentProcess();
+            using (process)
+            {
+                // Let pending layout, images and transitions settle, then dispatch native
+                // messages normally. A polling loop would itself consume idle CPU.
+                static void RunIdle(int seconds)
+                {
+                    var frame=new System.Windows.Threading.DispatcherFrame();
+                    var timer=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromSeconds(seconds) };
+                    timer.Tick+=(_,_)=>{timer.Stop();frame.Continue=false;};
+                    timer.Start();
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+                RunIdle(4);
+                var start=process.TotalProcessorTime;
+                watch.Restart();
+                RunIdle(30);
+                var cpu=(process.TotalProcessorTime-start).TotalMilliseconds/watch.Elapsed.TotalMilliseconds/Environment.ProcessorCount*100;
+                Console.WriteLine($"BENCHMARK 24 games warm navigation median={timings.Order().ElementAt(10):F2}ms p95={timings.Order().ElementAt(18):F2}ms idle30s={cpu:F2}%");
+            }
+        }
         if (int.TryParse(Environment.GetEnvironmentVariable("LEAGUE_TEST_CYCLES"),out int cycles) && cycles > 0)
         {
             var metrics = new League.Infrastructure.RuntimeMetrics();
@@ -292,7 +416,7 @@ internal static class Program
                 config.ReadingScale = i%2 == 0 ? 90 : 115;
                 config.EnableMotion = false;
                 type.GetMethod("ApplyPalette",flags)!.Invoke(form,null);
-                foreach (string dest in new[]{"home","journal","career","growth"})
+                foreach (string dest in new[]{"home","journal","assistant","career","growth"})
                 {
                     route.Invoke(form,[dest]);
                     Application.DoEvents();
@@ -338,6 +462,26 @@ internal static class Program
         FormMain.Globals.CurrentPuuid = "self";
         type.GetField("_activeProfile",flags)!.SetValue(form,p);
         form.UpdateLive(p,fixture);
+        route.Invoke(form,["assistant"]);
+        assistant.Groups.IsDropDownOpen = true;
+        Application.DoEvents();
+        Check(assistant.Groups.IsDropDownOpen && assistant.Groups.Items.Count > 0,"浅色模式可展开私人教练分组");
+        assistant.Groups.IsDropDownOpen = false;
+        HomeShot("assistant-light",assistant);
+        route.Invoke(form,["home"]);
+        form.InsightPhase("InProgress");
+        var expected = fixture.Games[1];
+        form.MatchIdentity(new JObject { ["gameData"] = new JObject { ["gameId"]=expected.Id } });
+        form.InsightPhase("Reconnect");
+        form.InsightPhase("Lobby");
+        var report = typeof(Dashboard).GetField("latestReport",flags)!;
+        Check((report.GetValue(dash) as Game)?.Id == expected.Id, "重连跳过结算仍打开指定编号战报");
+        form.InsightPhase("Matchmaking");
+        form.InsightPhase("InProgress");
+        form.MatchIdentity(new JObject { ["gameData"] = new JObject { ["gameId"]=999999 } });
+        form.InsightPhase("WaitingForStats");
+        form.InsightPhase("InProgress");
+        Check(!dash.Controls.OfType<Label>().Any(l => l.Text.Contains("正在等待本局结算")), "开始新对局时清理旧等待状态");
         var changed = type.GetMethod("OnSummonerChanged",flags)!;
         changed.Invoke(form,["self"]);
         Check(form.Live(p),"same-account client event keeps profile");
@@ -346,6 +490,24 @@ internal static class Program
         Check(!form.Live(p) && FormMain.Globals.CurrentPuuid == null && dash.SelectedProfile == null &&
               ((HomeModel)home.DataContext).Games.Length == 0,"account logout clears archive views");
         Check(journal.Rows.Items.Count == 0, "logout clears hidden journal");
+        Check(assistant.Rows.Items.Count == 0 && assistant.Plans.Items.Count == 0 && assistant.Question.Text == "", "换号清除隐藏助手页面及提问");
+        var large=new Profile("region/long","大量对局");
+        db.Write(large,Enumerable.Range(1,800).Select(i=>fixture.Games[0] with {Id=i,OwnerId="long"}));
+        dash.Switch(large);
+        var obsolete=dash.Completion;
+        Check(dash.Selection.Partial && dash.Selection.Games.Count==60,"打开大档案时先显示 60 场");
+        dash.Switch(p);
+        var end=DateTime.UtcNow.AddSeconds(4);
+        while(!obsolete.IsCompleted && DateTime.UtcNow<end){Application.DoEvents();Thread.Sleep(5);}
+        Check(obsolete.IsCompletedSuccessfully && dash.SelectedProfile==p && dash.Selection.Games.Count==24,
+            "快速换号丢弃前一档案的后台结果");
+        dash.Switch(large);
+        end=DateTime.UtcNow.AddSeconds(6);
+        while(!dash.Completion.IsCompleted && DateTime.UtcNow<end){Application.DoEvents();Thread.Sleep(5);}
+        Check(dash.Completion.IsCompletedSuccessfully && !dash.Selection.Partial && dash.Selection.Games.Count==800,
+            "后台补齐大档案后更新界面");
+        dash.Switch(null);
+        db.Clear(large.Key);
         form.Hide();
     }
 }

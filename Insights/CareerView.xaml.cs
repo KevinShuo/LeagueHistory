@@ -29,14 +29,7 @@ internal partial class CareerView : UI.UserControl
     internal void Palette(bool night)
     {
         dark = night;
-        void Set(string key, Color color) => Resources[key] = new Media.SolidColorBrush(Media.Color.FromRgb(color.R, color.G, color.B));
-        Set("Base", Studio.Background(dark));
-        Set("Surface", Studio.Sheet(dark));
-        Set("Ink", Studio.Ink(dark));
-        Set("Muted", Studio.Muted(dark));
-        Set("Gold", Studio.Accent(dark));
-        Set("Line", Studio.Line(dark));
-        Set("Tint", Studio.Tint(dark));
+        League.Controls.ThemeDrawing.ApplyResources(this, dark);
         if (active == CareerPage.Calendar && selected.HasValue) ShowMonth(selected.Value);
         if (active == CareerPage.Heroes) DisplayHero();
     }

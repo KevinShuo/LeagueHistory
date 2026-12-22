@@ -16,6 +16,14 @@ internal sealed partial class Timeline
             ? new Point(x, y) : null;
         bool? Ally(int? team) => team is > 0 ? roster.Values.FirstOrDefault(p => p.TeamId == team)?.Ally : null;
         static string Side(bool? ally) => ally switch { true => "我方", false => "敌方", _ => "阵营未知" };
+        bool? Participation()
+        {
+            if (killer == self) return true;
+            if (e["assistingParticipantIds"] is not JArray assists) return null;
+            if (assists.Any(id => Num(id) == self)) return true;
+            if (attacker == null || assists.Any(id => Num(id) is not int pid || !roster.ContainsKey(pid))) return null;
+            return false;
+        }
         string Name(int id) => id == self ? "本人" : roster.GetValueOrDefault(id) is Peer peer
             ? $"{(peer.Ally ? "我方" : "敌方")} {peer.Hero}" : id > 0 ? $"参赛者 #{id}" : "非英雄";
         switch (type)
@@ -41,7 +49,8 @@ internal sealed partial class Timeline
                     }, _ => "史诗野怪"
                 };
                 bool? allied = Ally(Num(e["killerTeamId"]) ?? attacker?.TeamId);
-                Events.Add(new(time, MomentKind.目标, $"{Side(allied)}击杀{monster}", point, AlliedObjective: allied));
+                Events.Add(new(time, MomentKind.目标, $"{Side(allied)}击杀{monster}", point,
+                    AlliedObjective: allied, Involved: Participation()));
                 break;
             case "BUILDING_KILL":
                 string lane = e["laneType"]?.ToString() switch
@@ -54,7 +63,7 @@ internal sealed partial class Timeline
                 };
                 bool? destroyed = Ally(Num(e["teamId"]));
                 Events.Add(new(time, MomentKind.目标, $"{Side(destroyed)}{lane}{structure}被摧毁", point,
-                    AlliedObjective: !destroyed));
+                    AlliedObjective: !destroyed, Involved: Participation()));
                 break;
             case "ITEM_PURCHASED" or "ITEM_SOLD" or "ITEM_UNDO" when Num(e["participantId"]) == self:
                 var action = type switch { "ITEM_PURCHASED" => "购买", "ITEM_SOLD" => "卖出", _ => "撤销交易" };
@@ -65,16 +74,53 @@ internal sealed partial class Timeline
         }
     }
 
-    private void AddSwings()
+    internal record LeadChange(int Start, int End, int Lead, int Delta);
+
+    internal IEnumerable<LeadChange> Changes(TimelineMetric metric)
     {
-        var changes = new List<Moment>();
         foreach (var (a, b) in Frames.Zip(Frames.Skip(1)))
         {
-            if (b.Time - a.Time is < 1 or > 90 || b.TeamLead - a.TeamLead is not int delta || delta == 0) continue;
-            changes.Add(new(b.Time, MomentKind.经济,
-                $"自 {Clock(a.Time)} 团队经济差变化 {Signed(delta)}    当前 {Signed(b.TeamLead)}", Swing: delta));
+            if (b.Time - a.Time is < 1 or > 90 || a.Lead(metric) is not int left || b.Lead(metric) is not int right)
+                continue;
+            yield return new(a.Time, b.Time, right, right - left);
         }
-        Events.AddRange(changes.OrderByDescending(e => Math.Abs(e.Swing!.Value)).Take(3));
+    }
+
+    private void AddSwings()
+    {
+        foreach (var c in Changes(TimelineMetric.团队经济差).Where(c => c.Delta != 0)
+            .OrderByDescending(c => Math.Abs(c.Delta)).Take(3))
+            Events.Add(new(c.End, MomentKind.经济,
+                $"自 {Clock(c.Start)} 团队经济差变化 {Signed(c.Delta)}    当前 {Signed(c.Lead)}", Swing: c.Delta));
+    }
+
+    internal record DeathWindow(int Start, int End, int Death, Moment[] Records)
+    {
+        internal string Summary()
+        {
+            string Side(string label, IEnumerable<Moment> actions)
+            {
+                var rows = actions.ToArray();
+                if (rows.Length == 0) return label + "    无相关事件记录";
+                var objectives = rows.Where(e => e.Kind == MomentKind.目标).ToArray();
+                int unknown = objectives.Count(e => e.AlliedObjective == null);
+                return $"{label}    本人 {rows.Count(e => e.Kind == MomentKind.击杀)} 杀 {rows.Count(e => e.Kind == MomentKind.助攻)} 助" +
+                    $"    ·    目标  我方 {objectives.Count(e => e.AlliedObjective == true)}  敌方 {objectives.Count(e => e.AlliedObjective == false)}" +
+                    (unknown > 0 ? $"  不明 {unknown}" : "") +
+                    $"    ·    其他交锋 {rows.Count(e => e.Kind == MomentKind.交锋)}";
+            }
+            return Side($"{Clock(Death)} 死亡前", Records.Where(e => e.Time < Death)) + "\r\n" +
+                Side($"{Clock(Death)} 死亡后", Records.Where(e => e.Time > Death));
+        }
+    }
+
+    internal DeathWindow? AroundDeath(int second)
+    {
+        var death = Events.Where(e => e.Kind == MomentKind.死亡).MinBy(e => Math.Abs(e.Time - second));
+        if (death == null) return null;
+        int start = Math.Max(0, death.Time - 30), end = Math.Min(Duration, death.Time + 30);
+        return new(start, end, death.Time, Events.Where(e => e.Time >= start && e.Time <= end &&
+            e.Kind is not (MomentKind.团战 or MomentKind.经济)).ToArray());
     }
 
     // Cluster by both map position and elapsed time, even when another lane is fighting.
@@ -105,7 +151,7 @@ internal sealed partial class Timeline
                 string.Join("、", nearby.Take(3).Select(e => $"{Clock(e.Time)} {e.Caption}")) +
                 (nearby.Count > 3 ? $" 等 {nearby.Count} 项" : "");
             Events.Add(new(c[0].Time, MomentKind.团战, $"至 {Clock(c[^1].Time)}    我方 {scored} 杀 {losses} 死    {me}（估算）{detail}",
-                Kills: scored, Losses: losses, End: c[^1].Time, Involved: involved));
+                Place: c[0].Place, Kills: scored, Losses: losses, End: c[^1].Time, Involved: involved));
         }
     }
 

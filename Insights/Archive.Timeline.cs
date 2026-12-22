@@ -9,21 +9,34 @@ internal sealed partial class Archive
         p.Key.EndsWith("/" + g.OwnerId, StringComparison.Ordinal);
 
     // Fetch one normalized record on demand. Archive.Load never loads time series.
-    internal Timeline? ReadTimeline(Profile profile, Game game)
+    internal Timeline? ReadTimeline(Profile profile, Game game) =>
+        ReadTimelines(profile, [game]).GetValueOrDefault(game.Id);
+
+    internal Dictionary<long,Timeline> ReadTimelines(Profile profile, IEnumerable<Game> games)
     {
-        if (!OwnsMatch(profile, game)) return null;
+        var requested = games.Where(g => OwnsMatch(profile,g)).ToLookup(g => g.Id);
+        var result = new Dictionary<long,Timeline>();
+        if (requested.Count == 0) return result;
         using var db = Open();
-        using var sql = db.CreateCommand();
-        sql.CommandText = "SELECT payload FROM records WHERE owner=$p AND kind='timeline' AND id=$id";
-        sql.Parameters.AddWithValue("$p", profile.Key);
-        sql.Parameters.AddWithValue("$id", game.Id.ToString());
-        if (sql.ExecuteScalar() is not string payload) return null;
-        try
+        foreach (var group in requested.Chunk(250))
         {
-            var timeline = JsonConvert.DeserializeObject<Timeline>(payload);
-            return timeline != null && timeline.Matches(game) && timeline.ValidCache() ? timeline : null;
+            using var sql = db.CreateCommand();
+            sql.Parameters.AddWithValue("$p", profile.Key);
+            var ids = group.Select((g,i) => sql.Parameters.AddWithValue($"$id{i}",g.Key.ToString()).ParameterName);
+            sql.CommandText = $"SELECT id,payload FROM records WHERE owner=$p AND kind='timeline' AND id IN ({string.Join(',', ids)})";
+            using var reader = sql.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!long.TryParse(reader.GetString(0), out long id)) continue;
+                try
+                {
+                    var data = JsonConvert.DeserializeObject<Timeline>(reader.GetString(1));
+                    if (data != null && requested[id].Any(data.Matches) && data.ValidCache()) result[id] = data;
+                }
+                catch (JsonException) { /* An unreadable row must not hide the remaining matches. */ }
+            }
         }
-        catch (JsonException) { return null; }
+        return result;
     }
 
     internal void StoreTimeline(Profile profile, Game game, Timeline timeline)

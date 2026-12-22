@@ -38,28 +38,51 @@ internal static class ReviewAnalysis
         }
     }
 
-    internal static Metric[] Compare(Game game, IReadOnlyList<Game> games)
-    {
-        var previous = games.Where(x => x.Id != game.Id && x.At < game.At && x.Queue == game.Queue
+    private static Game[] Previous(Game game, IReadOnlyList<Game> games) =>
+        games.Where(x => x.Id != game.Id && x.At < game.At && x.Queue == game.Queue
                 && x.OwnerId == game.OwnerId && x.Platform == game.Platform
                 && (game.Role is "" or "未知" || game.Role == x.Role))
             .OrderByDescending(x => x.At).DistinctBy(x => x.Id).ToArray();
-        return Measures.Select(m =>
-        {
-            var history = previous.Take(20).Select(m.Read).OfType<double>().ToArray();
-            double? best = m.Name == "死亡次数" ? previous.Min(m.Read) : previous.Max(m.Read);
-            return new Metric(m.Name, m.Read(game), history.Length > 0 ? history.Average() : null,
-                history.Length, m.Fraction, best);
-        }).ToArray();
+
+    private static Metric Describe(Game game, Game[] previous, Measure measure)
+    {
+        var history = previous.Take(20).Select(measure.Read).OfType<double>().ToArray();
+        double? best = measure.Name == "死亡次数" ? previous.Min(measure.Read) : previous.Max(measure.Read);
+        return new Metric(measure.Name, measure.Read(game), history.Length > 0 ? history.Average() : null,
+            history.Length, measure.Fraction, best);
+    }
+
+    internal static Metric[] Compare(Game game, IReadOnlyList<Game> games)
+    {
+        var previous = Previous(game, games);
+        return Measures.Select(m => Describe(game, previous, m)).ToArray();
+    }
+
+    private static string HeroHistory(Game game, Game[] previous)
+    {
+        const string title = "同英雄同分路";
+        if (game.ChampionId <= 0 || game.Role is "" or "未知" || !Game.Known(game.OwnerId))
+            return $"{title}    ·    缺少账号、英雄或分路信息，无法对照。";
+        var same = previous.Where(g => g.ChampionId == game.ChampionId).ToArray();
+        if (same.Length == 0) return $"{title}    ·    此前没有同模式的可比记录。";
+        var gold = new Measure("15 分钟对位经济差", g => g.Seconds >= 900 ? g.GoldDiffAt15 : null, false, "");
+        var lines = Measures.Append(gold).Select(m => Describe(game, same, m))
+            .Where(m => m.Current.HasValue || m.Name == gold.Name)
+            .Select(m => !m.Current.HasValue ? $"{m.Name}    —    ·    本局结算缺少该项记录" :
+                m.Describe() + (m.Samples == 0 ? "    ·    近 20 场缺少该项记录" : ""));
+        return $"{title}    ·    {game.Hero} / {game.Role}    ·    同模式此前 {same.Length} 场\r\n" +
+            string.Join("\r\n", lines);
     }
 
     internal static string Local(Game game, IReadOnlyList<Game> games)
     {
         var comparison = game.Role is "" or "未知" ? "同模式" : $"同模式 · {game.Role}";
+        var previous = Previous(game, games);
         return $"本局表现 {Scouting.Single(game)} 分    ·    {game.Kills} / {game.Deaths} / {game.Assists}" +
             $"    ·    {game.Seconds / 60}:{game.Seconds % 60:00}\r\n" +
             $"{comparison}    ·    均值取此前 20 场，最佳取全部此前记录，死亡取最低，缺失项跳过。\r\n\r\n" +
-            string.Join("\r\n", Compare(game, games).Select(m => m.Describe()));
+            string.Join("\r\n", Measures.Select(m => Describe(game, previous, m).Describe())) +
+            "\r\n\r\n" + HeroHistory(game, previous);
     }
 
     internal static string Request(Game game, Metric[] values, Moment[]? events = null)
@@ -151,8 +174,8 @@ internal static class ReviewAnalysis
     internal static async Task<string> AnalyzeAsync(string key, Game game, Metric[] values, CancellationToken token, Moment[]? events = null) =>
         Explain(await SendAsync(key, Request(game, values, events), token), values, events);
 
-    internal static async Task<string> AnalyzeAsync(string key, CoachGroup group, CancellationToken token) =>
-        Coach.Explain(group, await SendAsync(key, Coach.Request(group), token));
+    internal static async Task<(CoachStat Stat,string Text)> AnalyzeAsync(string key, CoachGroup group, CancellationToken token) =>
+        Coach.Selection(group, await SendAsync(key, Coach.Request(group), token));
 
     private static async Task<string> SendAsync(string key, string body, CancellationToken token)
     {

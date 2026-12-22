@@ -10,19 +10,17 @@ namespace League.Models
         public List<string> changelog { get; set; } = new();
         public string updateUrl { get; set; } = "";
 
-        
-        /// <summary>
-        /// 获取本地版本（version.txt 内容，如 1.0.5）
-        /// </summary>
-        public static string GetLocalVersion()
-        {
-            try
-            {
-                var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "version.txt");
-                return File.Exists(path) ? File.ReadAllText(path).Trim() : "1.1.5";
-            }
-            catch { return "0.0.0"; }
-        }
+        public static string GetLocalVersion() =>
+            typeof(VersionInfo).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+        public static string DisplayVersion => typeof(VersionInfo).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()
+            ?.InformationalVersion.Split('+')[0] ?? GetLocalVersion();
+
+        internal static bool IsUpgrade(Version candidate) =>
+            candidate > Parse(GetLocalVersion()) ||
+            (DisplayVersion.Contains('-') && candidate == Parse(GetLocalVersion()));
 
         /// <summary>
         /// 把 v1.0.6、1.0.6、V1.0.6 统一转成 Version 对象方便比较

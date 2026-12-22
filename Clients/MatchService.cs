@@ -56,7 +56,7 @@ namespace League.Clients
                         }
 
                         var json = JObject.Parse(content);
-                        return json["games"]?["games"] as JArray;
+                        return League.Infrastructure.ClientFields.History(json);
                     }
 
                     Debug.WriteLine($"[响应失败] {response.StatusCode}");
@@ -100,7 +100,7 @@ namespace League.Clients
                     var content = await response.Content.ReadAsStringAsync();
                     var json = JObject.Parse(content);
 
-                    return json["games"]?["games"] as JArray;
+                    return League.Infrastructure.ClientFields.History(json);
                 }
                 catch (TaskCanceledException)
                 {

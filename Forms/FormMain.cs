@@ -159,8 +159,12 @@ namespace League
 
         internal void InitializeWorkspace(LeagueConfig config, Insights.Archive? archive = null)
         {
-            // 读取配置
+            // Configure WPF before creating the first ElementHost. Some graphics
+            // drivers allocate hundreds of MB even for the static home screen.
             _appConfig = config;
+            System.Windows.Media.RenderOptions.ProcessRenderMode = config.HardwareAcceleration
+                ? System.Windows.Interop.RenderMode.Default
+                : System.Windows.Interop.RenderMode.SoftwareOnly;
             txtDeepSeekToken.UseSystemPasswordChar = txtDeepSeekCookie.UseSystemPasswordChar =
                 txtDeepSeekApiKey.UseSystemPasswordChar = true;
             if (LeagueConfigManager.TakeNotice() is string notice)

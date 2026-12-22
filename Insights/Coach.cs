@@ -71,30 +71,46 @@ internal static partial class Coach
         return new(summary, groups);
     }
 
-    private static CoachGroup Compare(int queue, string role, Game[] games, Game[] previous)
+    internal static CoachGroup Compare(int queue, string role, Game[] games, Game[] previous)
     {
         var metrics = new List<CoachMetric>();
-        void Add(CoachStat stat, Func<Game, double?> read)
+        void Add(CoachStat stat)
         {
-            double[] Valid(Game[] rows) => rows.Select(read).OfType<double>().Where(x => double.IsFinite(x) && x >= 0).ToArray();
+            double[] Valid(Game[] rows) => rows.Select(g => Read(stat,g)).OfType<double>().ToArray();
             var values = Valid(games);
             if (values.Length == 0) return;
             var prior = Valid(previous);
             metrics.Add(new(stat, values.Average(), values.Length, prior.Length > 0 ? prior.Average() : null, prior.Length));
         }
-        Add(CoachStat.每30分钟死亡, g => 1800d * g.Deaths / g.Seconds);
-        Add(CoachStat.参团率, g => g.Participation <= 1 ? g.Participation : null);
-        Add(CoachStat.分均视野分, g => g.VisionMin);
-        if (role is not ("辅助" or "未知")) Add(CoachStat.分均补刀, g => g.CsMin);
+        Add(CoachStat.每30分钟死亡);
+        Add(CoachStat.参团率);
+        Add(CoachStat.分均视野分);
+        if (role is not ("辅助" or "未知")) Add(CoachStat.分均补刀);
         return new(queue, role, games.Length, games.Count(g => g.Win), previous.Length, previous.Count(g => g.Win), [.. metrics]);
     }
+
+    internal static double? Read(CoachStat stat, Game game)
+    {
+        double? value = stat switch
+        {
+            CoachStat.每30分钟死亡 when game.Seconds > 0 => 1800d * game.Deaths / game.Seconds,
+            CoachStat.参团率 when game.Participation <= 1 => game.Participation,
+            CoachStat.分均视野分 => game.VisionMin,
+            CoachStat.分均补刀 => game.CsMin,
+            _ => null
+        };
+        return value is >= 0 and < double.PositiveInfinity ? value : null;
+    }
+
+    internal static CoachMetric? Focus(CoachGroup group) =>
+        group.Metrics.Where(m => m.Change < 0).MinBy(m => m.Change)
+        ?? group.Metrics.FirstOrDefault(m => m.Stat == CoachStat.参团率 && m.Samples >= 2)
+        ?? group.Metrics.FirstOrDefault();
 
     internal static string Local(CoachGroup group)
     {
         var valid = group.Metrics.Where(m => m.Change != null).ToArray();
-        var focus = valid.Where(m => m.Change < 0).MinBy(m => m.Change)
-            ?? group.Metrics.FirstOrDefault(m => m.Stat == CoachStat.参团率 && m.Samples >= 2)
-            ?? group.Metrics.FirstOrDefault();
+        var focus = Focus(group);
         if (focus == null) return "暂无可核对的训练指标。";
         var strength = valid.Where(m => m != focus && m.Change > 0).MaxBy(m => m.Change);
         var context = valid.Length == 0 ? "可比样本不足，仅提供练习建议。" :
@@ -126,7 +142,9 @@ internal static partial class Coach
         return ReviewAnalysis.ChatRequest(prompt, JsonConvert.SerializeObject(data));
     }
 
-    internal static string Explain(CoachGroup group, string response)
+    internal static string Explain(CoachGroup group, string response) => Selection(group,response).Text;
+
+    internal static (CoachStat Stat,string Text) Selection(CoachGroup group, string response)
     {
         var result = JObject.Parse(response, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
         CoachMetric? Selected(string name) => result[name]?.Type == JTokenType.Integer &&
@@ -134,6 +152,6 @@ internal static partial class Coach
         if (Selected("focus") is not { Samples: >= 2 } focus) throw new InvalidDataException();
         var strength = Selected("strength");
         var positive = strength != focus && strength?.Change > 0 ? $"相对亮点    {strength.Describe()}\r\n" : "";
-        return $"{positive}{Practice(focus)}";
+        return (focus.Stat,$"{positive}{Practice(focus)}");
     }
 }

@@ -10,6 +10,22 @@ public sealed class ImageCacheService(HttpClient client,string baseCacheDir = "A
     private long cached;
     private readonly LinkedList<string> recency = new();
     internal long CachedBytes { get { lock (memory) return cached; } }
+    internal void ReleaseMemory()
+    {
+        TrimTo(0);
+    }
+
+    internal void TrimTo(long limit)
+    {
+        lock(memory)
+        {
+            while(cached>limit && recency.First is {} entry)
+            {
+                if(memory.Remove(entry.Value,out var old)) cached-=old.Bytes.Length;
+                recency.RemoveFirst();
+            }
+        }
+    }
 
     public void UpdateClient(HttpClient next) => _client = next;
 
@@ -91,11 +107,7 @@ public sealed class ImageCacheService(HttpClient client,string baseCacheDir = "A
                 }
                 memory[file] = (data,recency.AddLast(file));
                 cached += data.Length;
-                while (cached > 24*1024*1024 && recency.First is { } entry)
-                {
-                    if (memory.Remove(entry.Value,out var removed)) cached -= removed.Bytes.Length;
-                    recency.RemoveFirst();
-                }
+                TrimTo(24L*1024*1024);
             }
             return data;
         }

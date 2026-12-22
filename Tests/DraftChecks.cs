@@ -96,8 +96,19 @@ internal static class DraftChecks
         info.Samples = [games[0] with { GoldDiffAt15 = null }];
         Check(Scouting.Player(info, 1, 420, "中路").Detail.Contains("缺少 15 分钟"), "no comeback without evidence");
         ParserChecks();
+        CheckCoverageAndPairs(games[0], Lookup);
+        var expanded = Draft.Analyze(new(420, "中路", 1, [54, 25, 114, 222], [99999], []), [], [], Lookup);
+        Check(new[] { "物理", "魔法", "前期", "中期", "后期", "先手", "反手", "爆发", "持续输出",
+                "清线", "推进", "团战", "单带", "前排", "后排", "保护", "高难度", "易上手" }
+            .All(key => expanded.OurCoverage.Counts.ContainsKey(key) && expanded.TheirCoverage.Counts[key] == 0)
+            && expanded.OurCoverage.Counts["单带"] == 1 && expanded.OurCoverage.Counts["先手"] > 0,
+            "extended traits include tactical options and difficulty without assigning unknown champions");
+        Strategies(games[0], Lookup);
+        InsightsChecks(plan, games[0], Lookup);
+        Simulator(games);
 
-        using var view = new DraftWindow(_ => plan, () => true) { StartPosition = FormStartPosition.Manual,
+        bool opened = false;
+        using var view = new DraftWindow((_, _) => plan, () => true, () => opened = true) { StartPosition = FormStartPosition.Manual,
             Location = new Point(-32000, -32000) };
         view.Show();
         Application.DoEvents();
@@ -105,6 +116,48 @@ internal static class DraftChecks
         view.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
         if (Environment.GetEnvironmentVariable("LEAGUE_TEST_IMAGES") is string output)
             image.Save(Path.Combine(output, "draft.png"));
+        var sheet = view.Controls.OfType<ScrollableControl>().Single();
+        view.Controls.OfType<Button>().Single(b => b.Text == "离线模拟").PerformClick();
+        Check(opened, "live draft provides a direct simulator button");
+        view.Controls.OfType<Button>().Single(b => b.Text == "雷达与回测").PerformClick();
+        var report = view.OwnedForms.OfType<DraftReportWindow>().Single();
+        Check(sheet.AccessibleName!.Contains("适配分") && report.Visible, "live draft opens its own analysis report");
+        report.Close();
+        var toggle = view.Controls.OfType<Button>().Single(b => b.Text == "战术维度");
+        toggle.PerformClick();
+        Check(toggle.Text == "基础维度" && sheet.AccessibleName!.Contains("高难度") && sheet.AccessibleName.Contains("反手"),
+            "tactical comparison is available from the live draft");
+        if (Environment.GetEnvironmentVariable("LEAGUE_TEST_IMAGES") is string tacticalOutput)
+        {
+            view.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            image.Save(Path.Combine(tacticalOutput, "draft-tactical.png"));
+        }
+        toggle.PerformClick();
+        void Input(string method, EventArgs args) =>
+            typeof(Control).GetMethod(method, System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.Invoke(sheet, [args]);
+        Input("OnKeyDown", new KeyEventArgs(Keys.Down));
+        Check(sheet.AccessibleDescription?.Contains(plan.Picks[0].Title) == true &&
+            sheet.AccessibleDescription.Contains("保护"), "keyboard previews the first pick and its change");
+        if (Environment.GetEnvironmentVariable("LEAGUE_TEST_IMAGES") is string previewOutput)
+        {
+            view.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            image.Save(Path.Combine(previewOutput, "draft-preview.png"));
+        }
+        Input("OnKeyDown", new KeyEventArgs(Keys.Down));
+        Check(sheet.AccessibleDescription?.Contains(plan.Picks[1].Title) == true,
+            "keyboard advances to the next candidate");
+        Input("OnMouseMove", new MouseEventArgs(MouseButtons.None, 0,
+            sheet.LogicalToDeviceUnits(80), sheet.LogicalToDeviceUnits(300) + sheet.AutoScrollPosition.Y, 0));
+        Check(sheet.AccessibleDescription?.Contains(plan.Picks[0].Title) == true,
+            "pointer previews the hovered recommendation");
+        Input("OnMouseLeave", EventArgs.Empty);
+        Check(sheet.AccessibleDescription?.Contains(plan.Picks[1].Title) == true,
+            "leaving a recommendation restores keyboard selection");
+        plan = empty;
+        view.UpdatePlan();
+        Check(sheet.AccessibleDescription?.Contains("拉克丝") == false && sheet.AccessibleName?.Contains("莫甘娜") == false,
+            "a refreshed draft clears stale recommendations and previews");
         var fold = view.Controls.OfType<Button>().Single(b => b.Text == "收起");
         int tall = view.Height;
         fold.PerformClick();
@@ -113,6 +166,239 @@ internal static class DraftChecks
         fold.PerformClick();
         Check(view.Height == tall, "draft expand");
         view.Hide();
+    }
+
+    private static void InsightsChecks(DraftPlan plan, Game sample, Func<int,Champion?> lookup)
+    {
+        Check(plan.Picks.All(x => x.Fit is >= 0 and <= 100 && x.Evidence.Contains("适配分") &&
+            x.Evidence.Contains("配合")) && plan.Picks.First().Fit >= plan.Picks.Last().Fit,
+            "ranked picks expose bounded fit and source contributions");
+        var pool = plan.Detail.Pool;
+        Check(pool.Single(h => h.Id == 1).Games == 14 && !pool.Single(h => h.Id == 45).Available &&
+            pool.Single(h => h.Id == 25).Mastery == 21 && pool.All(h => h.Id != 64),
+            "automatic pool keeps blocked personal picks but never invents allies as owned champions");
+        Check(plan.Detail.Duels.Single(d => d.Pick == 1 && d.Other == 103) is { Count:5, Wins:3 } &&
+            plan.Detail.Duels.All(d => d.Other != 22) && plan.Detail.Best is { Pick:25, Other:64, Count:11 },
+            "matrix uses unique historical lane duels and best partner has supported positive results");
+        var state = new DraftState(420, "中路", 0, [], [], []);
+        var starts = new DateTime(2026,10,1);
+        var games = Enumerable.Range(0,48).Select(i =>
+        {
+            int id = i % 3 == 2 ? new[] { 99,45,112,7 }[i/12] : i%3 == 0 ? 1 : 25;
+            bool win = id is 1 or 25;
+            return sample with { Id = i + 1, At = starts.AddHours(i), ChampionId = id, Hero = lookup(id)!.Name,
+                Win = win, Kills = win ? 12 : 0, Assists = win ? 8 : 0, Deaths = win ? 1 : 10,
+                Peers = [sample.Peers[0],sample.Peers[1] with { Role = "打野" }] };
+        }).ToArray();
+        var source = games.Append(games[0]).Append(games[0] with { Id = 500, Queue = 440 })
+            .Append(games[0] with { Id = 501, Role = "上路" }).Reverse();
+        var adapted = Draft.Analyze(state, source, [], lookup, new(DraftStrategy.个人自适应));
+        var replay = adapted.Detail.Backtest;
+        Check(replay.Trials.Length == 46 && replay.Trials[0].History == 2 && !replay.Trials[0].Matched &&
+            !replay.Trials[0].TopThree && replay.Trials[0].Actual == 99 &&
+            replay.Trials[0].Experience == 5 && replay.Trials[0].Performance == 5,
+            "walk-forward replay includes unseen actual choices, no duplicate, queue or lane contamination");
+        Check(replay.Performance.Weight > 5 && replay.Experience.Weight > 5 &&
+            adapted.Picks[0].Evidence.Contains("自适应") && replay.Trials[^1].Performance > 5,
+            "prior actual wins adjust only supported signals with bounded transparent weights");
+        var altered = games.Select((g,i) => i < 32 ? g : g with
+        {
+            Win = !g.Win, Kills = 1000, ChampionId = 112, Peers = [], Patch = "future"
+        });
+        var future = Draft.Analyze(state, altered, [new() { ChampionId = 112, ChampionPoints = 999999 }], lookup);
+        var before = replay.Trials.Single(t => t.Id == 33);
+        var after = future.Detail.Backtest.Trials.Single(t => t.Id == 33);
+        Check(before.First == after.First && before.Baseline == after.Baseline && before.Experience == after.Experience &&
+            before.Performance == after.Performance && replay.Trials.Take(30).SequenceEqual(future.Detail.Backtest.Trials.Take(30)),
+            "current outcome, future games and today's mastery cannot alter a historical recommendation");
+        var overlapping = games.Take(3).Append(games[3] with { At = games[2].At })
+            .Append(games[4] with { At = games[2].At.AddMinutes(2) });
+        var tiny = Draft.Analyze(state, overlapping, [], lookup).Detail.Backtest;
+        var asOf = Draft.Analyze(state,games,[],lookup,at: starts.AddHours(4).AddMinutes(5));
+        Check(asOf.Detail.Pool.Sum(h => h.Games) == 4 && asOf.Detail.Backtest.Trials.Length == 2,
+            "as-of recommendations ignore games still running and all later events");
+        Check(tiny.Trials.All(t => t.History == 2) && tiny.Performance.Weight == 5 &&
+            Draft.Analyze(state with { Lane = "未知" }, games, [], lookup).Detail.Backtest.Trials.Length == 0,
+            "overlapping matches never train each other and missing lanes suppress calibration");
+
+        using var view = new DraftReportWindow(plan) { StartPosition = FormStartPosition.Manual,
+            Location = new Point(-32000, -32000) };
+        view.Show();
+        Application.DoEvents();
+        var tabs = view.Controls.OfType<TabControl>().Single();
+        Check(view.Controls.Find("radar",true).Single().AccessibleName!.Contains("前排"),
+            "radar includes an accessible team comparison");
+        void Capture(string file)
+        {
+            Application.DoEvents();
+            if (Environment.GetEnvironmentVariable("LEAGUE_TEST_IMAGES") is not string output) return;
+            using var image = new Bitmap(view.Width,view.Height);
+            view.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
+            image.Save(Path.Combine(output,file));
+        }
+        Capture("draft-radar.png");
+        tabs.SelectedIndex = 1;
+        var matrix = tabs.SelectedTab!.Controls.OfType<ListView>().Single(v => v.AccessibleName == "个人克制矩阵");
+        Check(matrix.Items.Cast<ListViewItem>().Any(row => row.Text == "安妮" && row.SubItems[1].Text.Contains("3/5")),
+            "matrix renders real matchup rows");
+        Capture("draft-matrix.png");
+        view.Display(adapted);
+        tabs.SelectedIndex = 2;
+        Check(tabs.SelectedTab!.Controls.OfType<ListView>().Single().Items.Count == 46,
+            "walk-forward tab lists the evaluated decisions");
+        Capture("draft-replay.png");
+        view.Display(Draft.Analyze(DraftState.Empty, [], []));
+        Check(tabs.SelectedTab.Controls.OfType<ListView>().Single().Items.Count == 0, "clearing a profile clears the open backtest");
+        view.Close();
+    }
+
+    private static void Strategies(Game game, Func<int, Champion?> lookup)
+    {
+        var state = new DraftState(420, "中路", 0, [64], [103], []);
+        var now = new DateTime(2026, 12, 22, 18, 0, 0);
+        var practice = new PracticePlan(420, "中路", 25, now.AddHours(-1), CoachStat.参团率, .5, .53, 5);
+        var games = Enumerable.Range(1, 12).Select(i => game with
+        {
+            Id = i, Win = i % 2 == 0, ChampionId = i <= 6 ? 1 : 25,
+            Peers = [game.Peers[0] with { ChampionId = (i <= 6) == (i % 2 == 0) ? 103 : 7 },
+                game.Peers[1] with { ChampionId = (i <= 6) == (i % 2 == 0) ? 22 : 64 }]
+        }).ToArray();
+        DraftRow Pick(DraftStrategy strategy, DraftWeights? weights = null, PracticePlan? goal = null) =>
+            Draft.Analyze(state, games, [], lookup, new(strategy, weights), goal == null ? [] : [goal], now).Picks[0];
+        Check(Pick(DraftStrategy.克制对位).Title == "安妮" && Pick(DraftStrategy.队友配合).Title == "莫甘娜" &&
+            Pick(DraftStrategy.补全阵容).Title == "莫甘娜" && Pick(DraftStrategy.稳健上分).Title == "安妮",
+            "opposing duel and ally records respond to strategy without changing the sample");
+        Check(Pick(DraftStrategy.自定义, new(0, 10, 0, 0, 0)).Title == "安妮" &&
+            Pick(DraftStrategy.自定义, new(0, 0, 0, 10, 0)).Title == "莫甘娜" &&
+            !new DraftWeights(0,0,0,0,0).Valid, "custom weights isolate individual sources and reject empty weights");
+        Check(Pick(DraftStrategy.英雄练习, goal: practice).Reason.Contains("训练计划") &&
+            !Pick(DraftStrategy.英雄练习, goal: practice with { Role = "上路" }).Evidence.Contains("训练计划") &&
+            !Pick(DraftStrategy.英雄练习, goal: practice with { Queue = 440 }).Evidence.Contains("训练计划") &&
+            !Pick(DraftStrategy.英雄练习, goal: practice with { Started = now.AddDays(-8) }).Evidence.Contains("训练计划"),
+            "practice only promotes an active matching hero, lane and queue");
+        var month = practice with { Period = TrainingPeriod.本月, Started = now.AddDays(-15) };
+        var trainingOnly = Draft.Analyze(state, [], [], lookup, new(DraftStrategy.英雄练习), [practice], now);
+        Check(trainingOnly.Picks is [{ Title: "莫甘娜", Confidence: "仅计划" }] &&
+            Draft.Analyze(state with { Bans = [25] }, [], [], lookup, new(DraftStrategy.英雄练习), [practice], now).Picks.Length == 0,
+            "valid plan can suggest a hero outside the recent pool, respecting bans and missing mastery");
+        Check(Pick(DraftStrategy.英雄练习, goal: month).Reason.Contains("本月") &&
+            !Pick(DraftStrategy.英雄练习, goal: month with { Stopped = now.AddDays(-1) }).Reason.Contains("训练计划"),
+            "practice respects longer monthly plans and early closure");
+        var shallow = Draft.Analyze(state with { Allies = [], Enemies = [] }, games.Take(7), [], lookup,
+            new(DraftStrategy.英雄练习));
+        Check(shallow.Picks[0].Title == "莫甘娜" && shallow.Picks[0].Reason.Contains("英雄池"),
+            "practice surfaces a shallow backup when no scoped plan exists");
+    }
+
+    private static void Simulator(List<Game> games)
+    {
+        var path = Directory.CreateTempSubdirectory("draft-test-");
+        try
+        {
+            var db = new Archive(path.FullName);
+            var profile = new Profile("test/first", "模拟档案");
+            db.Write(profile, games);
+            using var view = new DraftSimulator(db, profile, games, []) {
+                StartPosition = FormStartPosition.Manual, Location = new Point(-32000,-32000) };
+            view.Show();
+            Application.DoEvents();
+            T Find<T>(string name) where T : Control => (T)view.Controls.Find(name, true).Single();
+            void Set(string name, int id)
+            {
+                var box = Find<ComboBox>(name);
+                box.SelectedItem = box.Items.Cast<Champion>().Single(c => c.Id == id);
+            }
+            Set("slot0", 54);
+            Set("slot5", 22);
+            Set("slot10", 7);
+            Set("slot15", 45);
+            Set("candidateA", 25);
+            Set("candidateB", 45);
+            Check(Find<Label>("comparisonA").Text.Contains("保护") && Find<Label>("comparisonB").Text.Contains("禁用"),
+                "offline comparison calculates the new coverage and rejects bans");
+            Set("candidateB", 1);
+            Find<Button>("analysis").PerformClick();
+            var report = view.OwnedForms.OfType<DraftReportWindow>().Single();
+            Check(report.Visible && Find<Label>("comparisonA").Text.Contains("适配"),
+                "offline simulator reports candidate fit and opens its own radar");
+            report.Close();
+            Set("slot9", 54);
+            Check(Find<ComboBox>("slot9").SelectedIndex == 0, "duplicate manual picks do not enter the draft");
+            Find<TextBox>("presetName").Text = "中路备战";
+            Find<Button>("save").PerformClick();
+            var saved = new Archive(path.FullName).Drafts(profile.Key).Single();
+            Check(saved.Snapshot().Bans.SequenceEqual([7,45]) && saved.Snapshot().Enemies.SequenceEqual([22]) &&
+                saved.Snapshot().EnemyRoles.SequenceEqual(["上路"]) && db.Drafts("test/second").Length == 0,
+                "named drafts preserve both sides and lanes across restart, isolated by profile");
+            Find<Button>("clear").PerformClick();
+            Check(Find<ComboBox>("slot0").SelectedIndex == 0, "reset clears draft selections");
+            Find<Button>("load").PerformClick();
+            Check(Find<Label>("comparisonA").Text.Contains("保护") && Find<Label>("comparisonB").Text.Contains("爆发"),
+                "loading a preset restores both comparisons");
+            if (Environment.GetEnvironmentVariable("LEAGUE_TEST_IMAGES") is string output)
+            {
+                using var image = new Bitmap(view.Width, view.Height);
+                view.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                image.Save(Path.Combine(output, "draft-simulator.png"));
+            }
+            view.Close();
+            db.Clear(profile.Key);
+            Check(db.Drafts(profile.Key).Length == 0, "clearing profile also clears its offline plans");
+        }
+        finally { path.Delete(true); }
+    }
+
+    private static void CheckCoverageAndPairs(Game game, Func<int, Champion?> lookup)
+    {
+        var state = DraftState.Read(JObject.Parse("""
+            {"queueId":420,"localPlayerCellId":0,
+             "myTeam":[{"cellId":0,"assignedPosition":"MIDDLE","championId":22},
+                       {"cellId":1,"assignedPosition":"TOP"},
+                       {"cellId":2,"assignedPosition":"JUNGLE","championPickIntent":64}],
+             "theirTeam":[{"championId":54},{"championId":99999}]}
+            """), null);
+        var partial = Draft.Analyze(state, [game], [], lookup);
+        Check(partial.OurProfile.Contains("43") && partial.TheirProfile.Contains("1/2") &&
+            Draft.Analyze(state with { Enemies = [99999] }, [], [], lookup).TheirProfile.Contains("待确认"),
+            "score covers three of seven traits and separates unrecognized heroes from missing traits");
+        Check(partial.Picks.Single().Evidence.Contains("43 → 43") && partial.Picks.Single().Evidence.Contains("失去持续输出"),
+            "preview replaces the current pick and reports gains and losses even if the score is unchanged");
+        var full = Draft.Analyze(state with { Self = 25, Allies = [22, 54] }, [], [], lookup);
+        Check(full.OurProfile.Contains("100"), "physical, magic, control, frontline, engage, peel and DPS cover all seven traits");
+
+        var options = new[] { game, game with { Id = 999, ChampionId = 25, Hero = "莫甘娜" } };
+        var danger = state with { Self = 0, Allies = [], Enemies = [54] };
+        var protective = Draft.Analyze(danger, options, [], lookup);
+        Check(protective.Picks[0].Title == "莫甘娜" && protective.Picks[0].Evidence.Contains("开团") &&
+            protective.Picks[0].Evidence.Contains("保护") && protective.Counters.Length == 0 &&
+            Draft.Analyze(danger with { Enemies = [] }, options, [], lookup).Picks[0].Title == "安妮",
+            "revealed engage favors peel without inventing personal matchups");
+        var engage = Draft.Analyze(danger with { Enemies = [22] },
+            [game with { ChampionId = 54, Hero = "墨菲特" }], [], lookup);
+        var sustained = Draft.Analyze(danger, [game with { ChampionId = 22, Hero = "艾希" }], [], lookup);
+        Check(protective.Picks[0].Tactic.Contains("墨菲特") &&
+            engage.Picks[0].Tactic.Contains("艾希") && engage.Picks[0].Tactic.Contains("先手") &&
+            sustained.Picks[0].Tactic.Contains("墨菲特") && sustained.Picks[0].Tactic.Contains("持续输出"),
+            "trait responses identify the actual enemy showing engage, sustained damage or frontline");
+
+        var samples = Enumerable.Range(0, 6).Select(i => game with
+        {
+            Id = i + 1, Win = i < 4, Peers = [
+                new("ally", "搭档", "李青", true, null, 64, i == 5 ? "上路" : "打野"),
+                new("other", "队友", "艾希", true, null, 22, "下路")]
+        }).ToList();
+        var duo = Draft.Analyze(state with { Self = 1 }, samples, [], lookup);
+        Check(duo.Partners.Single().Reason.Contains("中野") && duo.Partners.Single().Stat.StartsWith("5 场 4 胜") &&
+            duo.Picks.Single().Reason.Contains("配合 4/5"), "mid jungle duo excludes a different revealed lane in both display and ranking");
+        Check(duo.Pool.Summary.Contains("前排") && !duo.Pool.Summary.Contains("魔法"),
+            "regular pool distinguishes absent types from supported damage");
+        var bottom = Draft.Analyze(new(420, "下路", 22, [], [], []), samples.Select(g => g with
+        {
+            Role = "下路", ChampionId = 22, Hero = "艾希",
+            Peers = [new("a", "搭档", "莫甘娜", true, null, 25, "辅助"), g.Peers[0]]
+        }), [], lookup);
+        Check(bottom.Partners.First().Reason.Contains("下辅") && bottom.Partners.First().Title.Contains("莫甘娜"),
+            "bottom carry prioritizes the support pairing when no ally has picked yet");
     }
 
     private static void ParserChecks()

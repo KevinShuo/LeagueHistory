@@ -203,10 +203,11 @@ namespace League.Parsers
             if (!IsUsablePuuid(puuid))
                 return _factory.CreateHiddenPlayerInfo(0, championId);
 
-            // 排位 + 熟练度（并行）
+            // History uses the shared request queue and does not depend on the two LCU responses.
             var rankedTask = Globals.lcuClient.GetCurrentRankedStatsAsync(puuid);
             var masteryTask = Globals.lcuClient.GetTopChampionMasteryAsync(puuid, 8);
-            await Task.WhenAll(rankedTask, masteryTask);
+            var historyTask = _fetcher.GetPlayerMatchesAsync(puuid, _filterByGameMode, _matchHistoryCount);
+            await Task.WhenAll(rankedTask, masteryTask, historyTask);
 
             var rankedJson = await rankedTask;
             var topMasteries = await masteryTask;
@@ -216,7 +217,7 @@ namespace League.Parsers
             string flexRank = GetFormattedRank(rankedStats, "灵活组排");
 
             // 战绩
-            var matchesJson = await _fetcher.GetPlayerMatchesAsync(puuid, _filterByGameMode, _matchHistoryCount);
+            var matchesJson = await historyTask;
             var result = _parser.ParsePlayerMatchInfo(puuid, matchesJson);
 
             // 若仍未知，且有 sid，再按 sid 重试一次（你原来的兜底可保留）

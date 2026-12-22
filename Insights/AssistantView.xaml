@@ -1,0 +1,122 @@
+<UserControl x:Class="League.Insights.AssistantView" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource InkBrush}"
+ FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
+ <UserControl.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="/League;component/Insights/AnalysisStyles.xaml"/>
+   </ResourceDictionary.MergedDictionaries>
+   <Style x:Key="Card" TargetType="Border">
+    <Setter Property="CornerRadius" Value="7"/>
+    <Setter Property="Background" Value="{DynamicResource TileBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="16,13"/>
+    <Setter Property="Margin" Value="0,0,0,12"/>
+   </Style>
+   <Style x:Key="Caption" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource DimBrush}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="LineHeight" Value="21"/>
+   </Style>
+  </ResourceDictionary>
+ </UserControl.Resources>
+ <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="24,18" MaxWidth="1400">
+   <DockPanel Margin="0,0,0,14">
+    <Button DockPanel.Dock="Right" Click="History" Content="会话记录" Margin="8,0,0,0"/>
+    <Button DockPanel.Dock="Right" Click="SaveConversation" Content="保存对话" Margin="8,0,0,0"/>
+    <Button DockPanel.Dock="Right" Click="NewConversation" Content="新对话" Margin="8,0,0,0"/>
+    <Button DockPanel.Dock="Right" x:Name="Density" Click="ChangeDensity" VerticalAlignment="Center"/>
+    <StackPanel>
+     <TextBlock Text="战绩助手" FontWeight="Bold" FontSize="23"/>
+     <TextBlock x:Name="Scope" Style="{StaticResource NoteText}"/>
+    </StackPanel>
+   </DockPanel>
+   <DockPanel Margin="0,0,0,9">
+    <Button DockPanel.Dock="Right" Content="重置" Click="Reset" Margin="8,0,0,0"/>
+    <Button DockPanel.Dock="Right" x:Name="Ask" Content="本地查询" Click="Submit" Margin="8,0,0,0"/>
+    <Border Background="{DynamicResource TileBrush}" CornerRadius="5" Padding="12,9"
+      BorderThickness="1" BorderBrush="{DynamicResource LineBrush}">
+     <Grid>
+      <TextBlock x:Name="Prompt" Foreground="{DynamicResource DimBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+       Text="试试「最近 30 场有哪些退步」或「打野和中路哪个表现更好」"/>
+      <TextBox x:Name="Question" AutomationProperties.Name="战绩问题" KeyDown="Enter" MaxLength="180"
+       TextChanged="Typing" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource InkBrush}"
+       CaretBrush="{DynamicResource AccentBrush}" VerticalContentAlignment="Center"/>
+     </Grid>
+    </Border>
+   </DockPanel>
+   <WrapPanel x:Name="Topics" Margin="0,0,0,6"/>
+   <TextBlock x:Name="Status" Style="{StaticResource Caption}" Margin="0,0,0,10"/>
+   <Border Style="{StaticResource Card}">
+    <StackPanel>
+     <TextBlock x:Name="Headline" Style="{StaticResource StrongText}"/>
+     <TextBlock x:Name="Detail" Style="{StaticResource Caption}" Margin="0,6,0,4"/>
+     <TextBlock x:Name="ToolText" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+     <WrapPanel x:Name="Related" Margin="0,5,0,0" Visibility="Collapsed">
+      <Button Click="ShowEvidence" x:Name="SourceGames" Content="关联对局" Padding="8,4" Margin="0,0,8,0"/>
+      <Button Click="Abilities" Content="能力对照" Padding="8,4"/>
+     </WrapPanel>
+     <ItemsControl x:Name="Rows">
+      <ItemsControl.ItemTemplate><DataTemplate>
+       <Grid Margin="0,8,0,2" Cursor="Hand" Background="Transparent" MouseLeftButtonUp="Inspect" ToolTip="查看本组对局与复盘">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding Name}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <StackPanel Grid.Column="1" Margin="0,0,14,0" VerticalAlignment="Center">
+         <TextBlock Text="{Binding Result}" TextWrapping="Wrap"/>
+         <ProgressBar Height="3" Margin="0,6,0,0" BorderThickness="0" Background="{DynamicResource LineBrush}"
+          Foreground="{DynamicResource AccentBrush}" Value="{Binding Rate,Mode=OneWay}"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2">
+         <TextBlock Text="{Binding Performance}"/>
+         <TextBlock Text="{Binding Change}" Style="{StaticResource Caption}" FontSize="12"/>
+        </StackPanel>
+       </Grid>
+      </DataTemplate></ItemsControl.ItemTemplate>
+     </ItemsControl>
+     <Button x:Name="More" Click="ShowMore" Margin="0,8,0,0" Padding="8,4" HorizontalAlignment="Left"/>
+    </StackPanel>
+   </Border>
+   <Border Style="{StaticResource Card}">
+    <StackPanel>
+     <WrapPanel VerticalAlignment="Center">
+      <TextBlock Text="私人教练" Style="{StaticResource StrongText}" Margin="0,0,16,6" VerticalAlignment="Center"/>
+      <ComboBox x:Name="Groups" MinWidth="182" MaxWidth="280" Padding="8,5" Margin="0,0,8,6"
+       AutomationProperties.Name="训练模式与分路" SelectionChanged="GroupChanged"/>
+      <ComboBox x:Name="Heroes" MinWidth="124" MaxWidth="190" Padding="8,5" Margin="0,0,8,6"
+       AutomationProperties.Name="训练英雄" SelectionChanged="HeroChanged"/>
+      <ComboBox x:Name="Metrics" MinWidth="130" Padding="8,5" Margin="0,0,0,6"
+       AutomationProperties.Name="训练重点" SelectionChanged="MetricChanged"/>
+     </WrapPanel>
+     <TextBlock x:Name="Evidence" Style="{StaticResource Caption}" Margin="0,4,0,5"/>
+     <TextBlock x:Name="Suggestion" TextWrapping="Wrap" LineHeight="22"/>
+     <WrapPanel Margin="0,10,0,0">
+      <Button x:Name="Adopt" Click="SavePlan" Content="采纳七天计划" Margin="0,0,8,0"/>
+      <Button x:Name="Analyze" Click="AskAi" Content="预览 AI 请求" Margin="0,0,8,0"/>
+      <Button Click="Configure" Content="模型与用量" Margin="0,0,8,0"/>
+      <Button Click="Calendar" Content="私人教练"/>
+      <TextBlock x:Name="Feedback" Margin="12,0,0,0" VerticalAlignment="Center" Style="{StaticResource Caption}"/>
+     </WrapPanel>
+    </StackPanel>
+   </Border>
+   <ItemsControl x:Name="Plans">
+    <ItemsControl.ItemTemplate><DataTemplate>
+     <Border Style="{StaticResource Card}">
+      <DockPanel>
+       <Button DockPanel.Dock="Right" Content="移除计划" Click="RemovePlan" VerticalAlignment="Center"/>
+       <Button DockPanel.Dock="Right" Content="下一阶段" Click="Advance" Margin="0,0,8,0" VerticalAlignment="Center"
+        Visibility="{Binding AdvanceVisible}" ToolTip="根据已完成对局重新计算训练目标"/>
+       <StackPanel Margin="0,0,10,0">
+        <TextBlock Text="{Binding Title}" TextWrapping="Wrap" LineHeight="23" Foreground="{DynamicResource AccentBrush}"/>
+        <TextBlock Text="{Binding Practice}" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
+    </DataTemplate></ItemsControl.ItemTemplate>
+   </ItemsControl>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

@@ -99,7 +99,7 @@ internal sealed class ThemeNavButton(int icon) : Button
         TextRenderer.DrawText(g, Text, font, new Rectangle(D(43),0,Width-D(45),Height), fg,
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues)
-            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle,-3,-3));
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle,-D(3),-D(3)));
     }
 }
 
@@ -109,7 +109,28 @@ internal sealed class ThemeChoices : FlowLayoutPanel
     private readonly ComboBox source;
     private readonly List<Button> choices = new();
 
-    public ThemeChoices(ComboBox source, int itemWidth, int itemHeight)
+    internal static ThemeChoices Accents(ComboBox source, int dpi)
+    {
+        var row = new ThemeChoices(source, 74, 34, swatches: true);
+        row.ResizeAccents(dpi);
+        row.DpiChangedAfterParent += (_, _) => row.ResizeAccents(row.DeviceDpi);
+        return row;
+    }
+
+    // Recompute from logical units so fractional-scale monitor changes never accumulate rounding.
+    internal void ResizeAccents(int dpi)
+    {
+        int ScalePx(int n) => (n * dpi + 48) / 96;
+        SuspendLayout();
+        foreach (var button in choices)
+        {
+            button.Size = new Size(ScalePx(74), ScalePx(34));
+            button.Margin = new Padding(0, 0, ScalePx(3), 0);
+        }
+        ResumeLayout(true);
+    }
+
+    public ThemeChoices(ComboBox source, int itemWidth, int itemHeight, bool swatches = false)
     {
         this.source = source;
         source.Visible = false;
@@ -120,9 +141,14 @@ internal sealed class ThemeChoices : FlowLayoutPanel
         for (int i=0; i<source.Items.Count; i++)
         {
             var index = i;
-            var choice = new Button { Text = source.Items[i]?.ToString(), AutoSize = false,
-                Size = new Size(itemWidth, itemHeight), Cursor = Cursors.Hand, Margin = new Padding(0,0,2,0),
-                FlatStyle = FlatStyle.Flat, AccessibleName = source.AccessibleName + " " + source.Items[i] };
+            Button choice = swatches ? new Swatch() : new Button();
+            choice.Text = source.Items[i]?.ToString();
+            choice.AutoSize = false;
+            choice.Size = new Size(itemWidth, itemHeight);
+            choice.Cursor = Cursors.Hand;
+            choice.Margin = new Padding(0,0,2,0);
+            choice.FlatStyle = FlatStyle.Flat;
+            choice.AccessibleName = source.AccessibleName + " " + source.Items[i];
             choice.Click += (_, _) => source.SelectedIndex = index;
             Controls.Add(choice);
             choices.Add(choice);
@@ -141,10 +167,32 @@ internal sealed class ThemeChoices : FlowLayoutPanel
             var b = choices[i];
             b.Enabled = source.Enabled;
             bool active = i==source.SelectedIndex;
+            b.AccessibleDescription = active ? "已选中" : "未选中";
             b.BackColor = active ? ThemeDrawing.Selected(dark) : ThemeDrawing.Background(dark);
             b.ForeColor = active ? accent : ThemeDrawing.Hint(dark);
             b.FlatAppearance.BorderColor = active ? accent : ThemeDrawing.Line(dark);
             b.FlatAppearance.MouseOverBackColor = ThemeDrawing.Selected(dark);
+        }
+    }
+
+    private sealed class Swatch : Button
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var dark = BackColor.GetBrightness() < .5f;
+            int D(int n) => LogicalToDeviceUnits(n);
+            bool hover = Enabled && ClientRectangle.Contains(PointToClient(Cursor.Position));
+            var g = e.Graphics;
+            g.Clear(Parent?.BackColor ?? BackColor);
+            ThemeDrawing.Box(g, ClientRectangle, hover ? FlatAppearance.MouseOverBackColor : BackColor,
+                D(4), FlatAppearance.BorderColor);
+            using var dot = new SolidBrush(ThemeDrawing.Accent(dark, Text));
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.FillEllipse(dot, D(9), (Height - D(10))/2, D(10), D(10));
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(D(20),0, Math.Max(1, Width-D(24)), Height),
+                ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -D(3), -D(3)), ForeColor, BackColor);
         }
     }
 }

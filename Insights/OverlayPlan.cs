@@ -1,8 +1,11 @@
 namespace League.Insights;
 
+internal enum OverlayMode { Full, Compact, Matchup, Duel }
+
 internal sealed record OverlayPart(int X, int Y, int Width, int Height, int Alpha, int FontSize,
     string Typeface, int Background, bool Visible = true)
 {
+    public bool Details { get; init; } = true;
     internal Rectangle Rect => new(X,Y,Width,Height);
 
     internal OverlayPart Within(Rectangle screen)
@@ -42,12 +45,57 @@ internal sealed record OverlayPart(int X, int Y, int Width, int Height, int Alph
 
 internal sealed record OverlayPlan(OverlayPart[] Parts, bool Snap = true)
 {
+    public Rectangle ReferenceArea { get; init; }
+    public OverlayMode Mode { get; init; }
+    internal int ModuleCount => Mode == OverlayMode.Full ? Names.Length : 2;
+
+    // Move tiles on the original game screen together. Keep intentionally detached tiles on other monitors.
+    private OverlayPlan Fit(int slot, Rectangle area)
+    {
+        var source = ReferenceArea;
+        if (source.Width <= 0 || source.Height <= 0 || source == area)
+            return this with { Parts = Parts.ToArray(), ReferenceArea = area };
+        // Defaults use capped dimensions. Recompute them at the destination instead of shrinking a capped 4K tile.
+        var original = Default(slot,source);
+        if (Parts.Select(p => p.Rect).SequenceEqual(original.Parts.Select(p => p.Rect)))
+        {
+            var target = Default(slot,area);
+            return this with
+            {
+                ReferenceArea = area,
+                Parts = Parts.Select((p,i) =>
+                {
+                    var box = target.Parts[i];
+                    return p with
+                    {
+                        X = box.X, Y = box.Y, Width = box.Width, Height = box.Height,
+                        FontSize = p.FontSize == original.Parts[i].FontSize ? box.FontSize : p.FontSize
+                    };
+                }).ToArray()
+            };
+        }
+        OverlayPart Adjust(OverlayPart part)
+        {
+            if (!source.Contains(part.Rect)) return part;
+            int X(int value) => area.X + (int)Math.Round((value - source.X) * (double)area.Width / source.Width);
+            int Y(int value) => area.Y + (int)Math.Round((value - source.Y) * (double)area.Height / source.Height);
+            int left = X(part.X), top = Y(part.Y);
+            double scale = Math.Min((double)area.Width / source.Width, (double)area.Height / source.Height);
+            return (part with
+            {
+                X = left, Y = top, Width = X(part.Rect.Right) - left, Height = Y(part.Rect.Bottom) - top,
+                FontSize = (int)Math.Round(scale * part.FontSize)
+            }).Within(area);
+        }
+        return this with { Parts = Parts.Select(Adjust).ToArray(), ReferenceArea = area };
+    }
+
     // Approximate HUD margins, without inspecting game memory or capturing the screen.
     internal OverlayPlan AvoidHud(Rectangle area)
     {
         if (area.Width < 230 || area.Height < 160) return this;
         var safe = new Rectangle(area.X,area.Y + area.Height/20,area.Width,area.Height * 3/4);
-        return new(Parts.Select(part =>
+        return this with { Parts = Parts.Select(part =>
         {
             if (!part.Rect.IntersectsWith(area)) return part;
             var adjusted = part.Within(area);
@@ -56,7 +104,7 @@ internal sealed record OverlayPlan(OverlayPart[] Parts, bool Snap = true)
                 Y = safe.Top + (adjusted.Y-area.Top)*safe.Height/area.Height,
                 Height = adjusted.Height*safe.Height/area.Height
             }).Within(safe);
-        }).ToArray(),Snap);
+        }).ToArray() };
     }
 
     internal static readonly string[] Names = ["我方战绩","对方战绩","历史相遇","我的近期","阵容摘要"];
@@ -74,7 +122,7 @@ internal sealed record OverlayPlan(OverlayPart[] Parts, bool Snap = true)
             new OverlayPart(x,y,w,h,old?.Opacity ?? 90,font,"Microsoft YaHei UI",0x09121e,visible).Within(area);
         int right = area.Right - width - gap;
         int below = top + height + gap;
-        int otherHeight = Math.Max(80, (area.Height - height - gap * 5) / 3);
+        int otherHeight = Math.Clamp((area.Height - height - gap * 4) / 2, 108, 170);
         var a = Part(left,top,width,height);
         var b = across ? Part(right,top,width,height) : Part(left,below,width,height);
         if (old != null)
@@ -87,21 +135,26 @@ internal sealed record OverlayPlan(OverlayPart[] Parts, bool Snap = true)
         }
         bool extras = old == null && slot != 2;
         return new([a,b,
-            Part(right,across ? below : top,width,Math.Max(height,2*otherHeight),extras),
+            Part(right,across ? below : top,width,across ? 2*otherHeight+gap : height,extras),
             Part(across ? left : right,across ? below : below+otherHeight+gap,width,otherHeight,extras),
             Part(across ? left : right,across ? below+otherHeight+gap : below,width,otherHeight,
-                extras || slot == 2 && old == null)]);
+                extras || slot == 2 && old == null)])
+        {
+            ReferenceArea = area,
+            Mode = slot switch { 1 => OverlayMode.Matchup, 2 => OverlayMode.Compact, _ => OverlayMode.Full }
+        };
     }
 
     internal static OverlayPlan[] Resolve(Layout value, Rectangle area)
     {
         var plans = new OverlayPlan[3];
-        bool legacyGeometry = value.Plans == null && (value with { AvoidHud = false, LowPower = false, Shortcut = "Alt+Q", Enabled = false, Pass = true }) != new Layout();
+        bool legacyGeometry = value.Plans == null && new Layout(Opacity:value.Opacity,Across:value.Across,
+            Width:value.Width,Height:value.Height,X:value.X,Y:value.Y) != new Layout();
         for (int i = 0; i < plans.Length; i++)
         {
             var source = value.Plans?.ElementAtOrDefault(i);
             if (source?.Parts is { Length: 5 } && source.Parts.All(p => p != null))
-                plans[i] = new(source.Parts.ToArray(),source.Snap);
+                plans[i] = (Enum.IsDefined(source.Mode) ? source : source with { Mode = OverlayMode.Full }).Fit(i,area);
             else
                 plans[i] = Default(i,area,i == 0 && legacyGeometry ? value : null);
         }

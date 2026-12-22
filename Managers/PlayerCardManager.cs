@@ -86,10 +86,10 @@ namespace League.Managers
             int count = teamList.Count;
             var fetchedInfos = new PlayerMatchInfo[count];
 
-            var semaphore = new SemaphoreSlim(3);
+            using var semaphore = new SemaphoreSlim(3);
             var tasks = new List<Task>(count);
-
-            for (int i = 0; i < count; i++)
+            var account=Globals.CurrentPuuid;
+            foreach (int i in League.Infrastructure.ClientFields.Priority(team,account,_form.AssignedLane))
             {
                 int col = i;
                 var playerData = teamList[i];
@@ -122,6 +122,7 @@ namespace League.Managers
                             Debug.WriteLine($"[Fill] 强制失败兜底: col={col}, sid={sid}, cid={cid}");
                         }
 
+                        if(account!=Globals.CurrentPuuid) return;
                         fetchedInfos[col] = info;
 
                         if (info.Player?.SummonerId > 0)
@@ -137,6 +138,7 @@ namespace League.Managers
                             long sid = playerData["summonerId"]?.Value<long>() ?? 0;
                             int cid = playerData["championId"]?.Value<int>() ?? 0;
                             string puuidFromData = playerData["puuid"]?.ToString() ?? "";
+                            if(account!=Globals.CurrentPuuid) return;
                             var fallback = _factory.CreateFailedPlayerInfo(sid, cid, puuidFromData);
                             fetchedInfos[col] = fallback;
                             await ApplyOneCardUiAsync(fallback, isMyTeam, row, col, puuidFromData);
@@ -151,6 +153,7 @@ namespace League.Managers
             }
 
             await Task.WhenAll(tasks);
+            if(account!=Globals.CurrentPuuid) return;
 
             try
             {

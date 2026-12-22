@@ -1,8 +1,31 @@
 namespace League.Insights;
 
 internal sealed record Goals(int Games = 10, double Deaths = 5, double Farm = 7, int Participation = 55,
-    DateTime? Season = null, HashSet<long>? Favorites = null)
+    DateTime? Season = null, HashSet<long>? Favorites = null, PracticePlan[]? Plans = null,
+    bool CompactAnalysis = false, PracticePlan[]? ArchivedPlans = null)
 {
+    [Newtonsoft.Json.JsonIgnore]
+    public PracticePlan[] Active => Plans ?? [];
+    [Newtonsoft.Json.JsonIgnore]
+    public PracticePlan[] History => ArchivedPlans ?? [];
+    public Goals ArchivePlan(PracticePlan plan, DateTime at)
+    {
+        if (!Active.Contains(plan)) return this;
+        var closed = plan with { Stopped = at < plan.Started ? plan.Started : at };
+        return this with
+        {
+            Plans = Active.Where(p => p != plan).ToArray(),
+            ArchivedPlans = [closed, .. History]
+        };
+    }
+
+    public Goals Adopt(PracticePlan plan)
+    {
+        var updated = this;
+        foreach (var prior in Active.Where(p => p.SameScope(plan) && p.Started != plan.Started))
+            updated = updated.ArchivePlan(prior, plan.Started);
+        return updated with { Plans = [plan, .. updated.Active.Where(p => !p.SameScope(plan))] };
+    }
     public bool Starred(long id) => Favorites?.Contains(id) == true;
 
     public Goals Toggle(long id)

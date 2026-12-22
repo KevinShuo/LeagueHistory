@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
-		<Version>1.1.5</Version>
+		<Version>6.0.0-preview.1</Version>
 		<TargetFramework>net10.0-windows</TargetFramework>
 		<Nullable>enable</Nullable>
 		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -15,6 +15,7 @@
 	<ItemGroup>
 	  <Content Include="favicon.ico" />
       <Compile Remove="Tests/**/*.cs" />
+      <Compile Remove="WindowsInstaller/**/*.cs" />
       <InternalsVisibleTo Include="League.Tests" />
       <AssemblyMetadata Include="ReleasePublisher" Value="$(ReleasePublisher)" />
       <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />

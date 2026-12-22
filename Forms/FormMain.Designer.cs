@@ -1215,7 +1215,7 @@ namespace League
             Icon = (Icon)resources.GetObject("$this.Icon");
             Name = "FormMain";
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "联盟视界 League v1.1.5";
+            Text = $"联盟视界 League v{Models.VersionInfo.DisplayVersion}";
             Load += FormMain_Load;
             panel1.ResumeLayout(false);
             panel1.PerformLayout();

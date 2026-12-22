@@ -74,7 +74,11 @@ internal sealed partial class Dashboard
         finally
         {
             syncing = null;
-            if (!IsDisposed && !Disposing) UpdateSyncControls();
+            if (!IsDisposed && !Disposing)
+            {
+                UpdateSyncControls();
+                if (pendingReport != null || latestReport != null) Render();
+            }
         }
     }
 }

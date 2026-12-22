@@ -10,6 +10,8 @@ internal sealed class RuntimeMetrics
     private static long calls, elapsed;
     private long at = Stopwatch.GetTimestamp();
     private TimeSpan previous = Cpu();
+    internal (double Cpu, double Memory, double Latency) Latest { get; private set; }
+    private long lastCalls, lastTime;
 
     private static TimeSpan Cpu()
     {
@@ -33,6 +35,10 @@ internal sealed class RuntimeMetrics
         previous = total;
         at = now;
         long n = Interlocked.Read(ref calls);
+        long duration = Interlocked.Read(ref elapsed);
+        Latest=(cpu*100,p.WorkingSet64/1048576d,n>lastCalls ? (duration-lastTime)/(double)(n-lastCalls) : double.NaN);
+        lastCalls=n;
+        lastTime=duration;
         string avg = n == 0 ? "暂无记录" : $"{n} 次，平均 {Interlocked.Read(ref elapsed)/n} ms";
         return $"CPU   {cpu:P1}     内存   {p.WorkingSet64/1048576d:N0} MB     GDI   {GetGuiResources(p.Handle,0)}\r\n" +
             $"图标缓存   {cache/1048576d:N1} / 24 MB     战绩请求   {avg}";

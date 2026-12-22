@@ -520,9 +520,7 @@ namespace League.Clients
                         string content = await response.Content.ReadAsStringAsync();
                         JObject json = JObject.Parse(content);
 
-                        // ★ 成功：有 games 就返回，没有就返回空数组（不要返回 null）
-                        var games = json["games"] as JArray;
-                        return games ?? new JArray();
+                        return League.Infrastructure.ClientFields.History(json);
                     }
 
                     token.ThrowIfCancellationRequested();
