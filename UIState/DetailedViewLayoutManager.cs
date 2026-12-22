@@ -2,6 +2,7 @@
 using System.Text.RegularExpressions;
 using League.Models;
 using League.UIHelpers;
+using League.Controls;
 using Newtonsoft.Json.Linq;
 
 namespace League.UIState
@@ -24,9 +25,12 @@ namespace League.UIState
 
         private ToolTip _toolTip;
 
-        public DetailedViewLayoutManager(ToolTip toolTip)
+        private readonly MatchStyle _theme;
+
+        public DetailedViewLayoutManager(ToolTip toolTip, bool night = true)
         {
             _toolTip = toolTip;
+            _theme = new MatchStyle(night);
         }
 
         public void Dispose()
@@ -39,12 +43,12 @@ namespace League.UIState
             (string name, bool isSelf) tuple = await GetPlayerInfoAsync(participant, matchInfo);
             string playerName = tuple.name;
             bool isSelf = tuple.isSelf;
-            Color backColor = GetPanelBackColor(teamId, isSelf);
+            Color backColor = isSelf ? (_theme.Night ? Color.FromArgb(44,38,29) : Color.FromArgb(255,247,225)) : _theme.Card;
             Panel panel = new Panel
             {
                 Location = new Point(x, y),
                 Size = new Size(1200, 80),
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
                 BackColor = backColor
             };
             await PreloadAllAsync(participant, matchInfo); // 修改：传入matchInfo
@@ -57,33 +61,28 @@ namespace League.UIState
 
         private async Task<(string name, bool isSelf)> GetPlayerInfoAsync(JObject participant, MatchInfo matchInfo)
         {
-            string summonerId = participant["summonerId"]?.ToString();
-            string riotName = participant["riotIdGameName"]?.ToString();
-            string ritoTag = participant["riotIdTagline"]?.ToString();
+            string? summonerId = participant["summonerId"]?.ToString();
+            string? riotName = participant["riotIdGameName"]?.ToString();
+            string? ritoTag = participant["riotIdTagline"]?.ToString();
             if (!string.IsNullOrEmpty(riotName) && !string.IsNullOrEmpty(ritoTag))
             {
-                return new ValueTuple<string, bool>(item2: riotName == matchInfo.SelfPlayer?.FullName, item1: riotName + "#" + ritoTag);
+                string fullName = $"{riotName}#{ritoTag}";
+                return (fullName, fullName == matchInfo.SelfPlayer?.FullName);
             }
             if (!string.IsNullOrEmpty(summonerId))
             {
-                JObject summonerData = await FormMain.Globals.lcuClient.GetGameNameBySummonerId(summonerId);
-                if (summonerData != null)
+                JObject? summonerData = await FormMain.Globals.lcuClient.GetGameNameBySummonerId(summonerId);
+                if (summonerData?["gameName"]?.ToString() is { Length: > 0 } gameName)
                 {
-                    return new ValueTuple<string, bool>(item2: summonerData["gameName"].ToString() == matchInfo.SelfPlayer?.FullName, item1: $"{summonerData["gameName"]}#{summonerData["tagLine"]}");
+                    var tag = summonerData["tagLine"]?.ToString();
+                    string fullName = string.IsNullOrEmpty(tag) ? gameName : $"{gameName}#{tag}";
+                    return (fullName, fullName == matchInfo.SelfPlayer?.FullName);
                 }
             }
             return (name: "未知玩家", isSelf: false);
         }
 
-        private Color GetPanelBackColor(int teamId, bool isSelf)
-        {
-            return isSelf ? Color.LightYellow : teamId switch
-            {
-                200 => Color.FromArgb(245, 240, 245),
-                100 => Color.FromArgb(200, 240, 245),
-                _ => Color.FloralWhite,
-            };
-        }
+
 
         private void CreateAllUI(Panel panel, JObject participant, string playerName, bool isSelf, (int damage, int damageRank, int gold, int goldRank, double kp, int kpRank, int damageTaken, int damageTakenRank) ranks, MatchInfo matchInfo)
         {
@@ -94,29 +93,26 @@ namespace League.UIState
 
         private void CreateFirstRowStats(Panel panel, JObject participant, string playerName, bool isSelf, (int damage, int damageRank, int gold, int goldRank, double kp, int kpRank, int damageTaken, int damageTakenRank) ranks)
         {
-            // 调整：整体上移，给顶部留一点空间
-            int baseY = 8;
-
-            Label nameLabel = CreateLabel(playerName, 80, baseY, 200, isSelf ? FontStyle.Bold : FontStyle.Regular, isSelf ? Color.Blue : Color.Black, 10f);
-            panel.Controls.Add(nameLabel);
-            panel.Controls.Add(CreateSeparator(290, baseY));
-            Label kdaLabel = CreateLabel($"数据: {participant["kills"]}/{participant["deaths"]}/{participant["assists"]}", 305, baseY, 130, FontStyle.Bold, Color.DeepSkyBlue, 10f);
-            panel.Controls.Add(kdaLabel);
-            panel.Controls.Add(CreateSeparator(445, baseY));
-            Label damageLabel = CreateLabel($"伤害: {ranks.damage} (#{ranks.damageRank})", 460, baseY, 140, FontStyle.Regular, Color.OrangeRed, 10f);
-            panel.Controls.Add(damageLabel);
-            panel.Controls.Add(CreateSeparator(590, baseY));
-            Label goldLabel = CreateLabel($"经济: {ranks.gold} (#{ranks.goldRank})", 615, baseY, 130, FontStyle.Regular, Color.Goldenrod, 10f);
-            panel.Controls.Add(goldLabel);
-            panel.Controls.Add(CreateSeparator(735, baseY));
-            Label csLabel = CreateLabel($"补刀: {participant["totalMinionsKilled"]}", 760, baseY, 90, FontStyle.Regular, Color.DarkGreen, 10f);
-            panel.Controls.Add(csLabel);
-            panel.Controls.Add(CreateSeparator(850, baseY));
-            Label kpLabel = CreateLabel($"参团: {ranks.kp * 100.0:F1}% (#{ranks.kpRank})", 875, baseY, 130, FontStyle.Regular, Color.DodgerBlue, 10f);
-            panel.Controls.Add(kpLabel);
-            // 注意：保留你原来的字段用法（我没有改逻辑）
-            Label damageTakenLabel = CreateLabel($"承伤: {ranks.damageTaken} (#{ranks.damageTakenRank})", 1010, baseY, 130, FontStyle.Regular, Color.MediumPurple, 10f);
-            panel.Controls.Add(damageTakenLabel);
+            Label Stat(string text, int x, int width, Color color, bool bold = false)
+            {
+                var field = CreateLabel(text,x,8,width,bold ? FontStyle.Bold : FontStyle.Regular,color,10f);
+                panel.Controls.Add(field);
+                _toolTip.SetToolTip(field,text);
+                return field;
+            }
+            Stat(playerName,80,216,isSelf ? _theme.Gold : _theme.Heading,true);
+            Stat($"{participant["kills"]}  /  {participant["deaths"]}  /  {participant["assists"]}",
+                304,138,_theme.Ink,true);
+            Stat($"伤害  {ranks.damage:N0}  #{ranks.damageRank}",450,148,_theme.Ink);
+            Stat($"经济  {ranks.gold:N0}  #{ranks.goldRank}",606,146,_theme.Gold);
+            Stat($"补刀  {participant["totalMinionsKilled"]}",760,96,_theme.Hint);
+            Stat($"参团  {ranks.kp:P1}  #{ranks.kpRank}",862,142,_theme.Ink);
+            Stat($"承伤  {ranks.damageTaken:N0}  #{ranks.damageTakenRank}",1014,174,_theme.Ink);
+            panel.Paint += (_, e) =>
+            {
+                var color = isSelf ? _theme.Gold : _theme.Edge;
+                ThemeDrawing.Box(e.Graphics,new(0,0,Math.Max(3,panel.Width / 280),panel.Height), color, 2);
+            };
         }
 
         private void CreateHeroImage(Panel panel, JObject participant)
@@ -149,9 +145,9 @@ namespace League.UIState
         {
             // 修改：将第二行整体上移 4px（45 -> 41），并统一图片基线
             int baseY = 41;
-            Label spellsLabel = CreateLabel("召唤师技能:", 80, baseY, 80, FontStyle.Bold, Color.Black, 9f);
-            Label itemsLabel = CreateLabel("装备:", 250, baseY, 40, FontStyle.Bold, Color.Black, 9f);
-            Label runesLabel = CreateLabel("符文:", 580, baseY, 40, FontStyle.Bold, Color.Black, 9f);
+            Label spellsLabel = CreateLabel("召唤师技能", 80, baseY, 80, FontStyle.Regular, _theme.Hint, 9f);
+            Label itemsLabel = CreateLabel("装备", 250, baseY, 40, FontStyle.Regular, _theme.Hint, 9f);
+            Label runesLabel = CreateLabel("符文", 580, baseY, 40, FontStyle.Regular, _theme.Hint, 9f);
             panel.Controls.AddRange(new Control[3] { spellsLabel, itemsLabel, runesLabel });
             panel.Controls.Add(CreateSeparator(235, baseY));
             panel.Controls.Add(CreateSeparator(505, baseY));
@@ -286,7 +282,7 @@ namespace League.UIState
                 Location = new Point(x, y),
                 Size = new Size(width, height),
                 BackColor = Color.Black, // 黑色背景
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
             };
             panel.Controls.Add(placeholder);
         }
@@ -294,7 +290,7 @@ namespace League.UIState
         // 修改：获取当前玩家的海克斯符文
         private RuneInfo[] GetSelfAugments(JObject participant, MatchInfo matchInfo)
         {
-            string participantPuuid = participant["puuid"]?.ToString();
+            string? participantPuuid = participant["puuid"]?.ToString();
             if (!string.IsNullOrEmpty(participantPuuid) && matchInfo.AllPlayersAugments != null)
             {
                 if (matchInfo.AllPlayersAugments.TryGetValue(participantPuuid, out var augments))
@@ -306,7 +302,7 @@ namespace League.UIState
             // 备用方案：如果AllPlayersAugments中没有，尝试从participant数据中提取
             int[] augmentIds = ExtractAugments(participant);
             return augmentIds.Select(id => matchInfo.Augments?.FirstOrDefault(a => a.id == id))
-                            .Where(a => a != null)
+                            .OfType<RuneInfo>()
                             .ToArray();
         }
 
@@ -408,8 +404,10 @@ namespace League.UIState
                 Text = text,
                 Location = new Point(x, y),
                 Size = new Size(width, 25),
-                Font = new Font("微软雅黑", fontSize, style),
+                Font = new Font("Microsoft YaHei UI", fontSize*1.3f, style, GraphicsUnit.Pixel),
                 ForeColor = color,
+                AutoEllipsis = true,
+                UseMnemonic = false,
                 TextAlign = ContentAlignment.MiddleLeft
             };
         }
@@ -420,7 +418,7 @@ namespace League.UIState
             {
                 Location = new Point(x, y),
                 Size = new Size(1, 21),
-                BackColor = Color.LightGray
+                BackColor = _theme.Edge
             };
         }
 
@@ -442,7 +440,7 @@ namespace League.UIState
             {
                 Location = new Point(x, y),
                 Size = new Size(width, height),
-                BackColor = Color.Yellow,
+                BackColor = _theme.Canvas,
                 BorderStyle = BorderStyle.FixedSingle
             };
             Label label = new Label
@@ -451,7 +449,7 @@ namespace League.UIState
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
                 Font = new Font("微软雅黑", 7f, FontStyle.Bold),
-                ForeColor = Color.Red
+                ForeColor = _theme.Hint
             };
             placeholder.Controls.Add(label);
             panel.Controls.Add(placeholder);
@@ -516,16 +514,16 @@ namespace League.UIState
             }
         }
 
-        private async Task PreloadResourceAsync(int resourceId, Dictionary<int, (Image, string, string)> cache, Func<int, Task<(Image, string, string)>> loader)
+        private async Task PreloadResourceAsync(int resourceId, Dictionary<int, (Image, string, string)> cache, Func<int, Task<(Image?, string, string)>> loader)
         {
             try
             {
-                (Image, string, string) resource = await loader(resourceId);
+                var resource = await loader(resourceId);
                 if (resource.Item1 != null)
                 {
                     lock (cache)
                     {
-                        cache[resourceId] = resource;
+                        cache[resourceId] = (resource.Item1, resource.Item2, resource.Item3);
                     }
                 }
             }
@@ -538,7 +536,7 @@ namespace League.UIState
 
         private (int damage, int damageRank, int gold, int goldRank, double kp, int kpRank, int damageTaken, int damageTakenRank) CalculateRanks(JObject participant, MatchInfo matchInfo)
         {
-            List<JObject> allParticipants = matchInfo.AllParticipants;
+            List<JObject> allParticipants = matchInfo.AllParticipants ?? [];
             int currentDamage = participant["totalDamageDealtToChampions"]?.Value<int>() ?? 0;
             int currentGold = participant["goldEarned"]?.Value<int>() ?? 0;
             double currentKP = (participant["challenges"]?["killParticipation"]?.Value<double>()).GetValueOrDefault();
@@ -561,51 +559,27 @@ namespace League.UIState
 
         private (RuneInfo[] Primary, RuneInfo[] Secondary, RuneInfo[] Shards) LoadRunesForParticipant(JObject participant)
         {
-            JToken perks = participant["perks"];
-            if (!(perks?["styles"] is JArray styles))
+            var perks = participant["perks"] as JObject;
+            var styles = perks?["styles"] as JArray;
+            RuneInfo[] ReadStyle(string key, int count)
             {
-                return (Primary: null, Secondary: null, Shards: null);
+                var row = styles?.OfType<JObject>().FirstOrDefault(s => s["description"]?.ToString() == key);
+                if (row?["selections"] is not JArray selections) return [];
+                return selections.OfType<JObject>().Take(count)
+                    .Select(s => s["perk"]?.Value<int>() ?? 0)
+                    .Where(id => id > 0).Select(id => new RuneInfo { RuneId = id }).ToArray();
             }
-            RuneInfo[] primaryRunes = (from r in styles.FirstOrDefault((s) => s["description"]?.ToString() == "primaryStyle")?["selections"]?.Cast<JObject>().Take(4).Select(delegate (JObject selection)
-            {
-                int num = selection["perk"]?.Value<int>() ?? 0;
-                return num > 0 ? new RuneInfo
-                {
-                    RuneId = num
-                } : null;
-            })
-                                       where r != null
-                                       select r).ToArray();
-            RuneInfo[] secondaryRunes = (from r in styles.FirstOrDefault((s) => s["description"]?.ToString() == "subStyle")?["selections"]?.Cast<JObject>().Take(2).Select(delegate (JObject selection)
-            {
-                int num = selection["perk"]?.Value<int>() ?? 0;
-                return num > 0 ? new RuneInfo
-                {
-                    RuneId = num
-                } : null;
-            })
-                                         where r != null
-                                         select r).ToArray();
-            JToken statPerks = perks["statPerks"];
-            RuneInfo[] shards = null;
-            if (statPerks != null)
-            {
-                shards = new RuneInfo[3]
-                {
-                    CreateShard(statPerks["offense"]?.Value<int>() ?? 0),
-                    CreateShard(statPerks["flex"]?.Value<int>() ?? 0),
-                    CreateShard(statPerks["defense"]?.Value<int>() ?? 0)
-                }.Where((r) => r != null).ToArray();
-            }
-            return (Primary: primaryRunes, Secondary: secondaryRunes, Shards: shards);
-        }
 
-        private RuneInfo CreateShard(int shardId)
-        {
-            return shardId > 0 ? new RuneInfo
+            var shards = new List<RuneInfo>(3);
+            if (perks?["statPerks"] is JObject stats)
             {
-                RuneId = shardId
-            } : null;
+                foreach (var key in new[] { "offense", "flex", "defense" })
+                {
+                    int id = stats[key]?.Value<int>() ?? 0;
+                    if (id > 0) shards.Add(new RuneInfo { RuneId = id });
+                }
+            }
+            return (ReadStyle("primaryStyle", 4), ReadStyle("subStyle", 2), shards.ToArray());
         }
 
         private string StripHtmlTags(string input)

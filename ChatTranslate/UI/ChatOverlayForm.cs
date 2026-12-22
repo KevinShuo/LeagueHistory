@@ -35,6 +35,7 @@ namespace League.ChatTranslate.UI
         public event Func<string, Task>? TranslateRequested;
         public event Func<string, Task>? SendRequested;
 
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool AutoTranslate
         {
             get => _chkAutoTranslate.Checked;
@@ -45,6 +46,7 @@ namespace League.ChatTranslate.UI
             }
         }
 
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public int TargetLangIndex
         {
             get => Math.Max(0, _cboTargetLang.SelectedIndex);
@@ -71,7 +73,7 @@ namespace League.ChatTranslate.UI
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(45, 48, 54);
+            BackColor = Color.FromArgb(16, 28, 41);
             Opacity = 0.92;
             Size = new Size(_widthSingle, 520);
             DoubleBuffered = true;
@@ -96,14 +98,14 @@ namespace League.ChatTranslate.UI
             _titleBar = new Panel
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(60, 64, 72),
+                BackColor = Color.FromArgb(45, 40, 31),
                 Cursor = Cursors.SizeAll
             };
             var title = new Label
             {
                 Dock = DockStyle.Fill,
                 Text = "  聊天翻译（拖这里移动）",
-                ForeColor = Color.Gainsboro,
+                ForeColor = Color.FromArgb(242, 223, 177),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Cursor = Cursors.SizeAll
             };
@@ -148,7 +150,7 @@ namespace League.ChatTranslate.UI
             {
                 AutoSize = true,
                 Text = "显示译文",
-                ForeColor = Color.Gainsboro,
+                ForeColor = Color.FromArgb(242, 223, 177),
                 BackColor = Color.Transparent,
                 Checked = false,
                 Margin = new Padding(0, 4, 14, 0)
@@ -163,7 +165,7 @@ namespace League.ChatTranslate.UI
             {
                 AutoSize = true,
                 Text = "识别后自动翻译",
-                ForeColor = Color.Gainsboro,
+                ForeColor = Color.FromArgb(242, 223, 177),
                 BackColor = Color.Transparent,
                 Margin = new Padding(0, 4, 12, 0)
             };
@@ -182,7 +184,7 @@ namespace League.ChatTranslate.UI
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Width = 88,
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(40, 44, 52),
+                BackColor = Color.FromArgb(11, 20, 31),
                 ForeColor = Color.White,
                 Margin = new Padding(0, 4, 0, 4),
                 IntegralHeight = false
@@ -214,14 +216,14 @@ namespace League.ChatTranslate.UI
             _rbSendInput = new RadioButton
             {
                 Text = "发送：输入",
-                ForeColor = Color.Gainsboro,
+                ForeColor = Color.FromArgb(242, 223, 177),
                 AutoSize = true,
                 Checked = true
             };
             _rbSendTranslated = new RadioButton
             {
                 Text = "发送：译文",
-                ForeColor = Color.Gainsboro,
+                ForeColor = Color.FromArgb(242, 223, 177),
                 AutoSize = true,
                 Margin = new Padding(12, 3, 0, 0)
             };
@@ -232,7 +234,7 @@ namespace League.ChatTranslate.UI
             {
                 Dock = DockStyle.Fill,
                 BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.FromArgb(35, 38, 44),
+                BackColor = Color.FromArgb(9, 15, 24),
                 ForeColor = Color.White,
                 Font = new Font("Microsoft YaHei UI", 9.5f)
             };
@@ -251,9 +253,9 @@ namespace League.ChatTranslate.UI
                 _txtInput.Focus();
             };
 
-            _btnTranslate = MakeBtn("翻译", Color.FromArgb(70, 90, 120));
+            _btnTranslate = MakeBtn("翻译", Color.FromArgb(135, 95, 42));
             _btnTranslate.Click += async (_, _) => await RaiseTranslateAsync();
-            _btnSend = MakeBtn("发送", Color.FromArgb(60, 110, 80));
+            _btnSend = MakeBtn("发送", Color.FromArgb(45, 70, 88));
             _btnSend.Click += async (_, _) => await RaiseSendAsync();
 
             bottom.Controls.Add(langPanel, 0, 0);
@@ -304,7 +306,7 @@ namespace League.ChatTranslate.UI
             Dock = DockStyle.Fill,
             ReadOnly = true,
             BorderStyle = BorderStyle.None,
-            BackColor = Color.FromArgb(45, 48, 54),
+            BackColor = Color.FromArgb(16, 28, 41),
             ForeColor = Color.FromArgb(240, 240, 240),
             Font = new Font("Microsoft YaHei UI", 10f),
             ScrollBars = RichTextBoxScrollBars.Vertical,

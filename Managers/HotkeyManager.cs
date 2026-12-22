@@ -121,8 +121,8 @@ namespace League.Managers
                         _lastHookTrigger = DateTime.Now;
                         Debug.WriteLine($"[HotkeyManager] 热键按下: {key} Ctrl={isCtrlDown} Shift={isShiftDown} Alt={isAltDown}");
 
-                        _mainForm.InvokeIfRequiredAsync(async () =>
-                            await HandleHotkeyAsync(key, isCtrlDown, isShiftDown, isAltDown));
+                        _ = _mainForm.InvokeIfRequiredAsync(() =>
+                            HandleHotkeyAsync(key, isCtrlDown, isShiftDown, isAltDown));
 
                         return (IntPtr)1;
                     }
@@ -198,8 +198,7 @@ namespace League.Managers
         {
             try
             {
-                return await Task.Run(async () => await Globals.lcuClient.GetGameflowPhase())
-                                 .WaitAsync(TimeSpan.FromSeconds(3));
+                return await Globals.lcuClient.GetGameflowPhase().WaitAsync(TimeSpan.FromSeconds(3)) ?? "Unknown";
             }
             catch
             {

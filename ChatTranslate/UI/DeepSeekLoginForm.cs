@@ -40,6 +40,18 @@ public class DeepSeekLoginForm : Form
             Height = 42,
             Enabled = false
         };
+        _btnRead.FlatStyle = FlatStyle.Flat;
+        _btnRead.BackColor = Color.FromArgb(135,95,42);
+        _btnRead.ForeColor = Color.White;
+        Load += (_,_) =>
+        {
+            bool dark = Owner is not League.FormMain form || form.NightMode;
+            League.Controls.ThemeDrawing.Caption(this, dark);
+            BackColor = League.Controls.ThemeDrawing.Background(dark);
+            _lblStatus.ForeColor = League.Controls.ThemeDrawing.Title(dark);
+            _lblStatus.Height = LogicalToDeviceUnits(42);
+            _btnRead.Height = LogicalToDeviceUnits(42);
+        };
         _btnRead.Click += async (_, _) => await ReadCredentialsAsync();
 
         _web = new WebView2

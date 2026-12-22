@@ -22,7 +22,7 @@ namespace League.Controls
 
             DrawMode = TabDrawMode.OwnerDrawFixed;
             SizeMode = TabSizeMode.Normal;
-            Padding = new Point(20, 4); // 标签标题内边距，避免文字与叉重叠
+            Padding = new Point(LogicalToDeviceUnits(32), LogicalToDeviceUnits(6)); // 标签标题内边距，避免文字与叉重叠
 
             // 立即触发重绘
             Invalidate();
@@ -85,96 +85,37 @@ namespace League.Controls
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
-            e.Graphics.Clear(SystemColors.Control);
+            var g = e.Graphics;
+            var p = new MatchStyle(this);
+            g.Clear(p.Canvas);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             _closeButtonBounds.Clear();
-
+            int Px(int x) => LogicalToDeviceUnits(x);
             for (int i = 0; i < TabCount; i++)
             {
-                Rectangle tabRect = GetTabRect(i);
-                bool isSelected = i == SelectedIndex;
-
-                // 在OnPaint方法中修改选中标签页样式
-                if (isSelected)
+                var tab = GetTabRect(i);
+                bool selected = i == SelectedIndex;
+                tab.Inflate(-Px(2), -Px(1));
+                if (selected)
                 {
-                    using (var brush = new LinearGradientBrush(tabRect, Color.White, Color.LightBlue, 45f))
-                        e.Graphics.FillRectangle(brush, tabRect);
+                    ThemeDrawing.Box(g, tab, p.Card, Px(4), p.Edge);
+                    ThemeDrawing.Box(g, new(tab.Left+Px(9),tab.Bottom-Px(2),tab.Width-Px(18),Px(2)),p.Gold,1);
                 }
-                else
-                {
-                    using (var brush = new SolidBrush(Color.FromArgb(240, 240, 240)))
-                        e.Graphics.FillRectangle(brush, tabRect);
-                }
-
-                Color backColor = isSelected ? Color.White : Color.LightGray;
-                Color borderColor = Color.Gray;
-
-                using (Brush b = new SolidBrush(backColor))
-                    e.Graphics.FillRectangle(b, tabRect);
-
-                using (Pen p = new Pen(borderColor))
-                    e.Graphics.DrawRectangle(p, tabRect);
-
-                // 绘制文字
-                string tabText = TabPages[i].Text;
-                Rectangle textRect = new Rectangle(tabRect.X + 5, tabRect.Y + 4, tabRect.Width - CloseButtonSize - 10, tabRect.Height - 8);
-                TextRenderer.DrawText(e.Graphics, tabText, Font, textRect, Color.Black, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-
-                // 绘制关闭按钮
-                Rectangle closeRect = new Rectangle(tabRect.Right - CloseButtonSize - 4, tabRect.Top + (tabRect.Height - CloseButtonSize) / 2, CloseButtonSize, CloseButtonSize);
-                _closeButtonBounds[i] = closeRect;
-
-                using (Pen pen = new Pen(Color.DarkGray, 2))
-                {
-                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                    e.Graphics.DrawLine(pen, closeRect.Left + 3, closeRect.Top + 3, closeRect.Right - 3, closeRect.Bottom - 3);
-                    e.Graphics.DrawLine(pen, closeRect.Right - 3, closeRect.Top + 3, closeRect.Left + 3, closeRect.Bottom - 3);
-                }
-            }
-
-            // 绘制标签页内容区域边框
-            // 在 OnPaint 方法中添加选中项检查
-            if (SelectedIndex >= 0 && SelectedIndex < TabPages.Count)
-            {
-                // 绘制标签页内容区域边框
-                Rectangle pageBounds = TabPages[SelectedIndex].Bounds;
-                using (Pen borderPen = new Pen(Color.Gray))
-                {
-                    e.Graphics.DrawRectangle(borderPen,
-                        pageBounds.X - 2,
-                        pageBounds.Y - 2,
-                        pageBounds.Width + 3,
-                        pageBounds.Height + 3);
-                }
-                using (Pen borderPen = new Pen(Color.Gray))
-                {
-                    e.Graphics.DrawRectangle(borderPen, pageBounds.X - 2, pageBounds.Y - 2, pageBounds.Width + 3, pageBounds.Height + 3);
-                }
+                bool mine = TabPages[i].Tag is string id && id == Globals.CurrentPuuid;
+                int size = Px(16);
+                var area = new Rectangle(tab.Right - size - Px(7), tab.Y + (tab.Height-size)/2, size, size);
+                var title = new Rectangle(tab.Left+Px(11),tab.Top,tab.Width-Px(mine ? 21 : 37),tab.Height);
+                MatchStyle.Text(g,TabPages[i].Text,title,selected?p.Heading:p.Hint,Px(13),selected);
+                if (mine) continue;
+                _closeButtonBounds[i] = area;
+                area.Inflate(-Px(4),-Px(4));
+                using var pen = new Pen(p.Hint, 1.25f*DeviceDpi/96f);
+                g.DrawLine(pen, area.Left, area.Top, area.Right, area.Bottom);
+                g.DrawLine(pen, area.Right, area.Top, area.Left, area.Bottom);
             }
         }
 
-        protected override void OnDrawItem(DrawItemEventArgs e)
-        {
-            base.OnDrawItem(e);
-
-            var tabRect = GetTabRect(e.Index);
-            var tabPage = TabPages[e.Index];
-
-            // 绘制标签文字
-            TextRenderer.DrawText(
-                e.Graphics,
-                tabPage.Text,
-                Font,
-                tabRect,
-                tabPage.ForeColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-
-            // 绘制关闭按钮
-            Rectangle closeRect = GetCloseButtonRect(tabRect);
-            e.Graphics.DrawRectangle(Pens.DarkGray, closeRect);
-            e.Graphics.DrawLine(Pens.Black, closeRect.Left + 3, closeRect.Top + 3, closeRect.Right - 3, closeRect.Bottom - 3);
-            e.Graphics.DrawLine(Pens.Black, closeRect.Right - 3, closeRect.Top + 3, closeRect.Left + 3, closeRect.Bottom - 3);
-        }
+        protected override void OnDrawItem(DrawItemEventArgs e) { }
 
         private Rectangle GetCloseButtonRect(Rectangle tabRect)
         {

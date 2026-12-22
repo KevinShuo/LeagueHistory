@@ -17,8 +17,8 @@ namespace League.PrimaryElection
         private readonly string _cacheFilePath = "primary_champion_cache.json";
         private readonly string _versionFilePath = Path.Combine("Assets", "ddragon_version.txt");
 
-        public event EventHandler ChampionsLoaded;
-        public event EventHandler<string> LoadError;
+        public event EventHandler? ChampionsLoaded;
+        public event EventHandler<string>? LoadError;
 
         public List<PrimaryChampion> AllChampions => _allChampions;
         public bool IsInitialized => _isInitialized;
@@ -158,28 +158,30 @@ namespace League.PrimaryElection
 
                 var ddragonData = JsonConvert.DeserializeObject<DDragonChampionRoot>(json);
 
-                if (ddragonData?.Data == null)
+                if (ddragonData?.Data is not { Count: > 0 } data)
                     throw new Exception("DDragon 数据为空");
 
-                _allChampions.Clear();
-
-                foreach (var kvp in ddragonData.Data)
+                var champions = new List<PrimaryChampion>();
+                foreach (var champData in data.Values)
                 {
-                    var champData = kvp.Value;
+                    if (champData == null || !int.TryParse(champData.Key, out int id) || id <= 0 ||
+                        string.IsNullOrWhiteSpace(champData.Name) || string.IsNullOrWhiteSpace(champData.Id))
+                        continue;
                     var champion = new PrimaryChampion
                     {
-                        Id = int.Parse(champData.Key),
+                        Id = id,
                         Name = champData.Name,
-                        Title = champData.Title,
+                        Title = champData.Title ?? string.Empty,
                         Alias = champData.Id,
                         Description = champData.Blurb ?? string.Empty,
                         Tags = champData.Tags ?? new List<string>(),
                         IsActive = true
                     };
-                    _allChampions.Add(champion);
+                    champions.Add(champion);
                 }
 
-                _allChampions = _allChampions.OrderBy(c => c.Name).ToList();
+                if (champions.Count == 0) throw new InvalidDataException("未找到有效的英雄资料");
+                _allChampions = champions.OrderBy(c => c.Name).ToList();
 
                 Debug.WriteLine($"[ChampionManager] 从 DDragon 加载了 {_allChampions.Count} 个英雄");
             }
@@ -272,7 +274,7 @@ namespace League.PrimaryElection
         /// </summary>
         /// <param name="championId">英雄ID</param>
         /// <returns>对应的 PrimaryChampion 对象，如果未找到返回 null</returns>
-        public PrimaryChampion GetChampionById(int championId)
+        public PrimaryChampion? GetChampionById(int championId)
         {
             return _allChampions.FirstOrDefault(c => c.Id == championId);
         }
@@ -280,7 +282,7 @@ namespace League.PrimaryElection
         /// <summary>
         /// 异步获取英雄图标（通过 ResourceLoading）
         /// </summary>
-        public async Task<Image> GetChampionIconAsync(int championId)
+        public async Task<Image?> GetChampionIconAsync(int championId)
         {
             return await _resourceLoader.GetChampionIconAsync(championId);
         }
@@ -301,7 +303,7 @@ namespace League.PrimaryElection
     /// </summary>
     public class DDragonChampionRoot
     {
-        public Dictionary<string, DDragonChampionData> Data { get; set; }
+        public Dictionary<string, DDragonChampionData?>? Data { get; set; }
     }
 
     /// <summary>
@@ -309,11 +311,11 @@ namespace League.PrimaryElection
     /// </summary>
     public class DDragonChampionData
     {
-        public string Key { get; set; }     // 英雄ID（如 "72"）
-        public string Id { get; set; }      // 英文名（如 "Skarner"）
-        public string Name { get; set; }    // 中文名（如 "上古领主"）
-        public string Title { get; set; }   // 称号（如 "斯卡纳"）
-        public string Blurb { get; set; }   // 简述
-        public List<string> Tags { get; set; }
+        public string? Key { get; set; }     // 英雄ID（如 "72"）
+        public string? Id { get; set; }      // 英文名（如 "Skarner"）
+        public string? Name { get; set; }    // 中文名（如 "上古领主"）
+        public string? Title { get; set; }   // 称号（如 "斯卡纳"）
+        public string? Blurb { get; set; }   // 简述
+        public List<string>? Tags { get; set; }
     }
 }

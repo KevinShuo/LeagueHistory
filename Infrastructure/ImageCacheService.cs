@@ -1,95 +1,104 @@
-﻿using System.Diagnostics;
+namespace League.Infrastructure;
 
-namespace League.Infrastructure
+public sealed class ImageCacheService(HttpClient client,string baseCacheDir = "Assets")
 {
-    public class ImageCacheService
+    public HttpClient _client { get; private set; } = client;
+    private readonly SharedRequests<(HttpClient,string),byte[]?> pending = new();
+    private readonly SemaphoreSlim slots = new(6);
+    private readonly Dictionary<string,(byte[] Bytes,LinkedListNode<string> Node)> memory = new(StringComparer.OrdinalIgnoreCase);
+
+    private long cached;
+    private readonly LinkedList<string> recency = new();
+    internal long CachedBytes { get { lock (memory) return cached; } }
+
+    public void UpdateClient(HttpClient next) => _client = next;
+
+    public async Task<Image?> GetOrDownloadImageAsync(string iconPath,string cacheSubDir,string fileName,int? idForNaming = null)
     {
-        public HttpClient _client;
-        private readonly string _baseCacheDir;
-
-        public ImageCacheService(HttpClient client, string baseCacheDir = "Assets")
+        string name = idForNaming.HasValue ? $"{idForNaming}.png" : fileName;
+        if (string.IsNullOrEmpty(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            name is "." or ".." || cacheSubDir is not ("item" or "spell" or "champion" or "runes" or "augments") ||
+            !Uri.TryCreate(iconPath,UriKind.Relative,out _) || iconPath.StartsWith("//") || iconPath.Contains('\\')) return null;
+        string path = Path.Combine(Application.StartupPath,baseCacheDir,cacheSubDir,name);
+        try
         {
-            _client = client ?? throw new ArgumentNullException(nameof(client));
-            _baseCacheDir = baseCacheDir;
+            var current = _client;
+            var bytes = await pending.Get((current,path),() => Read(current,path,iconPath)).ConfigureAwait(false);
+            if (bytes == null) return null;
+            using var input = new MemoryStream(bytes);
+            using var decoded = Image.FromStream(input);
+            return new Bitmap(decoded);
         }
+        catch (Exception e) { AppEvents.Failed("image.read",e); return null; }
+    }
 
-        public void UpdateClient(HttpClient client)
+    private static bool Valid(byte[] bytes)
+    {
+        if (bytes.Length == 0 || bytes.Length > 8*1024*1024) return false;
+        try
         {
-            _client = client ?? throw new ArgumentNullException(nameof(client));
+            using var stream = new MemoryStream(bytes);
+            using var img = Image.FromStream(stream);
+            return img.Width <= 4096 && img.Height <= 4096;
         }
+        catch (Exception e) when (e is ArgumentException or OutOfMemoryException) { return false; }
+    }
 
-        public async Task<Image?> GetOrDownloadImageAsync(string iconPath, string cacheSubDir, string fileName, int? idForNaming = null)
+    private async Task<byte[]?> Read(HttpClient current,string file,string resource)
+    {
+        lock (memory)
         {
-            string cacheDir = Path.Combine(Application.StartupPath, _baseCacheDir, cacheSubDir);
-            Directory.CreateDirectory(cacheDir);
-
-            string cachePath = idForNaming.HasValue
-                ? Path.Combine(cacheDir, $"{idForNaming}.png")
-                : Path.Combine(cacheDir, fileName);
-
-            if (File.Exists(cachePath))
+            if (memory.TryGetValue(file,out var bytes))
             {
+                recency.Remove(bytes.Node);
+                recency.AddLast(bytes.Node);
+                return bytes.Bytes;
+            }
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token = timeout.Token;
+        await slots.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            byte[]? data = null;
+            try
+            {
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length <= 8*1024*1024 && info.LastWriteTimeUtc > DateTime.UtcNow.AddDays(-30))
+                    data = await File.ReadAllBytesAsync(file,token).ConfigureAwait(false);
+            }
+            catch (IOException) { }
+            if (data == null || !Valid(data))
+            {
+                data = await current.GetByteArrayAsync(resource,token).ConfigureAwait(false);
+                if (!Valid(data)) return null;
+                var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
-                    using var stream = File.OpenRead(cachePath);
-                    return (Image)Image.FromStream(stream).Clone();
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    await File.WriteAllBytesAsync(temp,data,token).ConfigureAwait(false);
+                    File.Move(temp,file,true);
                 }
-                catch { }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppEvents.Failed("image.write",e); }
+                finally { try { File.Delete(temp); } catch (IOException) { } }
             }
-
-            try
+            lock (memory)
             {
-                var response = await _client.GetAsync(iconPath);
-                if (!response.IsSuccessStatusCode) return null;
-
-                using var stream = await response.Content.ReadAsStreamAsync();
-                var image = Image.FromStream(stream);
-
-                await SaveImageToCacheAsync(image, cachePath);
-                return image;
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"图片加载失败 {iconPath}: {ex.Message}");
-                return null;
-            }
-        }
-
-        private async Task SaveImageToCacheAsync(Image image, string cachePath)
-        {
-            string tempPath = $"{cachePath}.{Guid.NewGuid():N}.tmp";
-
-            try
-            {
-                int retry = 0;
-                while (retry < 3)
+                if (memory.TryGetValue(file,out var previous))
                 {
-                    try
-                    {
-                        using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true);
-                        await Task.Run(() => image.Save(fs, System.Drawing.Imaging.ImageFormat.Png));
-                        fs.Flush();
-                        break;
-                    }
-                    catch (IOException) when (retry < 2)
-                    {
-                        retry++;
-                        await Task.Delay(100 * retry);
-                    }
+                    cached -= previous.Bytes.Length;
+                    recency.Remove(previous.Node);
                 }
-
-                if (File.Exists(cachePath)) File.Delete(cachePath);
-                File.Move(tempPath, cachePath);
+                memory[file] = (data,recency.AddLast(file));
+                cached += data.Length;
+                while (cached > 24*1024*1024 && recency.First is { } entry)
+                {
+                    if (memory.Remove(entry.Value,out var removed)) cached -= removed.Bytes.Length;
+                    recency.RemoveFirst();
+                }
             }
-            finally
-            {
-                if (File.Exists(tempPath)) TryDelete(tempPath);
-            }
+            return data;
         }
-
-        private static void TryDelete(string path)
-        {
-            try { File.Delete(path); } catch { }
-        }
+        finally { slots.Release(); }
     }
 }

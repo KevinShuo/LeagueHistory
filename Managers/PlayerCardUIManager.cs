@@ -39,18 +39,21 @@ namespace League.Managers
                     var existingCard = existingPanel?.Controls.OfType<PlayerCardControl>().FirstOrDefault();
 
                     // 同一玩家仅换英雄：只更新头像
-                    if (existingCard != null && existingCard.CurrentSummonerId == summonerId)
+                    if (existingCard != null && existingCard.CurrentSummonerId == summonerId &&
+                        (summonerId > 0 || existingCard.CurrentPuuId == puuid))
                     {
+                        existingCard.Ally = isMyTeam;
+                        existingCard.Lane = Insights.Game.Lane(p["assignedPosition"]?.ToString());
                         if (existingCard.CurrentChampionId != championId)
                         {
                             //Debug.WriteLine($"[仅换英雄] Row={row} Col={col} summonerId={summonerId} 更新头像");
-                            var newAvatar = await Globals.resLoading.GetChampionIconAsync(championId);
                             FormUiStateManager.SafeInvoke(existingCard, () =>
                             {
                                 if (!existingCard.IsDisposed)
                                 {
-                                    existingCard.SetAvatarOnly(newAvatar);
                                     existingCard.CurrentChampionId = championId;
+                                    _ = existingCard.LoadAvatar(championId);
+                                    _form.RefreshBadge(existingCard);
                                 }
                             });
                             existingCard.CurrentPuuId = puuid;
@@ -71,7 +74,7 @@ namespace League.Managers
                         loadingInfo = factory.CreateLoadingPlayerInfo(p);
                     }
 
-                    CreateLoadingPlayerMatch(loadingInfo, isMyTeam, row, col,puuid);
+                    CreateLoadingPlayerMatch(loadingInfo, isMyTeam, row, col,puuid, Insights.Game.Lane(p["assignedPosition"]?.ToString()));
                     col++;
                 }
             }
@@ -85,7 +88,7 @@ namespace League.Managers
             }
         }
 
-        public void CreateLoadingPlayerMatch(PlayerMatchInfo matchInfo, bool isMyTeam, int row, int column,string puuid = "")
+        public void CreateLoadingPlayerMatch(PlayerMatchInfo matchInfo, bool isMyTeam, int row, int column,string puuid = "", string lane = "未知")
         {
             var player = matchInfo.Player;
             Color borderColor = row == 0 ? Color.Red : row == 1 ? Color.Blue : Color.Gray;
@@ -101,6 +104,8 @@ namespace League.Managers
 
             var card = new PlayerCardControl { Dock = DockStyle.Fill, Margin = new Padding(0) };
             card.Tag = player.SummonerId;
+            card.Ally = isMyTeam;
+            card.Lane = lane;
 
             string name = player.GameName ?? "未知";
             string fullName = !string.IsNullOrEmpty(player.FullName) ? player.FullName : name;
@@ -122,6 +127,7 @@ namespace League.Managers
             card.SetTopMasteries(player.TopMasteries);
 
             card.ListViewControl.View = View.Details;
+            _form.BindBadge(card, matchInfo);
 
             panel.Controls.Add(card);
 
@@ -138,6 +144,9 @@ namespace League.Managers
                     oldControl.Dispose();
                 }
                 _form.tableLayoutPanel1.Controls.Add(panel, column, row);
+                card.ApplyCardTheme(_form.NightMode);
+                card.ArrangeCard();
+                if (player.Avatar == null) _ = card.LoadAvatar(player.ChampionId);
             });
         }
 
@@ -162,11 +171,12 @@ namespace League.Managers
                 card.lblPrivacyStatus.Text = p.IsPublic ?? "隐藏";
 
                 if (p.Avatar != null)
-                    card.picHero.Image = p.Avatar;
+                    card.SetAvatarOnly(p.Avatar);
 
                 card.CurrentSummonerId = p.SummonerId;
                 card.CurrentChampionId = p.ChampionId;
                 card.CurrentPuuId = p.Puuid ?? "";
+                _form.BindBadge(card, matchInfo);
 
                 var lv = card.ListViewControl;
                 lv.BeginUpdate();
@@ -200,9 +210,7 @@ namespace League.Managers
 
                 if (p.NameColor != default)
                 {
-                    card.lblPlayerName.LinkColor = p.NameColor;
-                    card.lblPlayerName.VisitedLinkColor = p.NameColor;
-                    card.lblPlayerName.ActiveLinkColor = p.NameColor;
+                    card.NameTint(p.NameColor);
                 }
             });
         }
@@ -231,9 +239,7 @@ namespace League.Managers
         {
             if (card == null || card.IsDisposed) return;
 
-            card.lblPlayerName.LinkColor = color;
-            card.lblPlayerName.VisitedLinkColor = color;
-            card.lblPlayerName.ActiveLinkColor = color;
+            card.NameTint(color);
         }
     }
 }

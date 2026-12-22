@@ -21,7 +21,7 @@ namespace League.Clients
         /// <summary>
         /// 分页查询历史战绩
         /// </summary>
-        public async Task<JArray> FetchMatchesWithRetryAsync(string puuid, int begIndex, int endIndex, bool isPreheat = false)
+        public async Task<JArray?> FetchMatchesWithRetryAsync(string puuid, int begIndex, int endIndex, bool isPreheat = false)
         {
             int maxRetries = isPreheat ? 1 : 3;
             int attempt = 0;
@@ -42,7 +42,7 @@ namespace League.Clients
                     Debug.WriteLine($"[正常请求] {path}");
 
                     var watch = Stopwatch.StartNew();
-                    var response = await _client.GetAsync(path);
+                    using var response = await _client.GetAsync(path);
                     watch.Stop();
 
                     if (response.IsSuccessStatusCode)
@@ -82,7 +82,7 @@ namespace League.Clients
         /// <summary>
         /// 查询最新对战记录（不分页）
         /// </summary>
-        public async Task<JArray> FetchLatestMatchesAsync(string puuid, bool isPreheat = false)
+        public async Task<JArray?> FetchLatestMatchesAsync(string puuid, bool isPreheat = false)
         {
             int[] retryDelays = { 10, 15 };
 
@@ -93,7 +93,7 @@ namespace League.Clients
                 try
                 {
                     using var cts = new CancellationTokenSource(timeout);
-                    var response = await _client.GetAsync($"/lol-match-history/v1/products/lol/{puuid}/matches");
+                    using var response = await _client.GetAsync($"/lol-match-history/v1/products/lol/{puuid}/matches");
 
                     response.EnsureSuccessStatusCode();
 
@@ -124,11 +124,11 @@ namespace League.Clients
         /// <summary>
         /// 获取完整对战详情
         /// </summary>
-        public async Task<JObject> GetFullMatchByGameIdAsync(long gameId)
+        public async Task<JObject?> GetFullMatchByGameIdAsync(long gameId)
         {
             try
             {
-                var response = await _client.GetAsync($"/lol-match-history/v1/games/{gameId}");
+                using var response = await _client.GetAsync($"/lol-match-history/v1/games/{gameId}");
 
                 if (!response.IsSuccessStatusCode)
                 {

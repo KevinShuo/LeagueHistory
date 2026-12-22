@@ -20,6 +20,7 @@ namespace League.Infrastructure
         {
             string json = await _client.GetStringAsync("/lol-game-data/assets/v1/summoner-spells.json");
             var list = JsonConvert.DeserializeObject<List<dynamic>>(json);
+            if (list == null) return;
 
             SummonerSpells.Clear();
             foreach (var s in list)
@@ -28,7 +29,7 @@ namespace League.Infrastructure
                 {
                     Id = Convert.ToInt64(s.id),
                     Name = s.name?.ToString() ?? "",
-                    Description = s.description?.ToString(),
+                    Description = s.description?.ToString() ?? "",
                     IconPath = s.iconPath?.ToString() ?? "",
                     IconFileName = Path.GetFileName(s.iconPath?.ToString() ?? "")
                 });

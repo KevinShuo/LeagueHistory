@@ -1,44 +1,47 @@
-﻿using System.Diagnostics;
+namespace League.Infrastructure;
 
-namespace League.Infrastructure
+public class Poller
 {
-    public class Poller
+    private readonly object gate = new();
+    private CancellationTokenSource? current;
+
+    public void Start(Func<Task> action,int interval)
     {
-        private CancellationTokenSource _cts;
-        private int _interval;
-
-        public void Start(Func<Task> action, int interval)
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(interval);
+        lock (gate)
         {
-            Stop();
-
-            _interval = interval;
-            _cts = new CancellationTokenSource();
-
-            Task.Run(async () =>
+            current?.Cancel();
+            var source = current = new CancellationTokenSource();
+            _ = Task.Run(async () =>
             {
-                while (!_cts.IsCancellationRequested)
+                try
                 {
-                    try
+                    while (!source.IsCancellationRequested)
                     {
-                        await action();
+                        try { await action(); }
+                        catch (Exception ex) { AppEvents.Failed("poll",ex); }
+                        await Task.Delay(interval,source.Token);
                     }
-                    catch (Exception ex)
+                }
+                catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+                finally
+                {
+                    lock (gate)
                     {
-                        Debug.WriteLine($"[Poller异常] {ex}");
+                        if (ReferenceEquals(current,source)) current = null;
+                        source.Dispose();
                     }
-
-                    await Task.Delay(_interval, _cts.Token);
                 }
             });
         }
-
-        public void Stop()
-        {
-            if (_cts != null && !_cts.IsCancellationRequested)
-            {
-                _cts.Cancel();
-            }
-        }
     }
 
+    public void Stop()
+    {
+        lock (gate)
+        {
+            current?.Cancel();
+            current = null;
+        }
+    }
 }

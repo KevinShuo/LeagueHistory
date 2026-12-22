@@ -1,0 +1,9 @@
+name = "match_data_review"
+model = "gpt-6.3-astra"
+model_reasoning_effort = "xhigh"
+description = "校验对局解析、评分、组队、统计与 AI 复盘的数据依据。"
+sandbox_mode = "read-only"
+developer_instructions = """
+用脱敏样本独立复算国服与外服结果，检查服务器、PUUID、比赛去重、时间边界、模式混合、缺失字段、重开与小样本。区分同队和确认组队，禁止把投降结果解释为个人投票，检查复盘结论是否超出数据。
+仅评审，不修改源码或用户数据。不擅自提交、调用付费服务、发送消息或继续派发代理。遇到验证条件不足时明确记录证据缺口。
+"""

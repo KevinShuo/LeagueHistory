@@ -1,1005 +1,378 @@
-﻿using League.Caching;
+using League.Caching;
+using League.Controls;
+using League.Insights;
 using League.Models;
 using League.PrimaryElection;
 using Newtonsoft.Json.Linq;
-using System.Diagnostics;
-using System.Drawing.Imaging;
-using static League.FormMain;
 
-namespace League.ChampionSkin
+namespace League.ChampionSkin;
+
+internal sealed class ChampionSkinBrowser : Form
 {
-    /// <summary>
-    /// 英雄皮肤浏览器：分路 / 搜索 / 已拥有 / 有皮肤过滤。
-    /// 卡片池只建一次；仅缓存当前账号已拥有的非默认皮。
-    /// 写盘：最长边 128 + JPEG，减小 Assets/skins 体积；UI 线程再解码。
-    /// </summary>
-    public partial class ChampionSkinBrowser : Form
+    private static readonly int[] Queues = [-1, 420, 440, 400, 430, 450, 2400, 900, 1900, 4310, 4320,
+        830, 840, 850, 870, 880, 890, 480, 1700, 2450, 1020, 1300, 1400, 700, 3140, 0];
+    private static readonly string[] Lanes = ["全部分路", "上路", "中路", "打野", "下路", "辅助"];
+    private readonly PickerTheme theme;
+    private readonly LeagueConfig config;
+    private readonly Profile account;
+    private readonly Archive archive;
+    private readonly Func<bool> live;
+    private readonly CollectionPlans plans;
+    private readonly Gallery gallery;
+    private readonly CancellationTokenSource closing = new();
+    private readonly System.Windows.Forms.Timer watch = new() { Interval = 1000 };
+    private readonly FlowLayoutPanel detail;
+    private readonly DeskPicker queue, lane, sort, filter;
+    private readonly TextBox query;
+    private readonly Button champions, outfits;
+    private readonly Label summary, status, count;
+    private List<Hero> heroes = [];
+    private bool skins;
+    private int? only;
+    private int Queue => Queues[queue.SelectedIndex];
+    private int D(int n) => LogicalToDeviceUnits(n);
+
+    internal ChampionSkinBrowser(LeagueConfig config, Profile account, Archive archive, List<Game> games,
+        HttpClient http, Func<bool> live, bool skins)
     {
-        #region 字段
-
-        private readonly LeagueConfig _config;
-        private ChampionManager _championManager = null!;
-        private List<ChampionSkinCardModel> _allModels = new();
-        private ChampionPosition _currentPosition = ChampionPosition.All;
-        private bool _dataReady;
-        private bool _isRendering;
-
-        private SkinBrowserImageCache _imgCache = new();
-        private readonly Dictionary<int, ChampionSkinCard> _cardPool = new();
-        private System.Windows.Forms.Timer? _searchDebounce;
-        private CancellationTokenSource? _loadCts;
-
-        private readonly SemaphoreSlim _skinDownloadLock = new(8, 8);
-
-        /// <summary>250×360 裁切预览用 560～600 一般够；再低可能略糊。千皮肤约几十 MB。</summary>
-        private const int SkinCacheMaxEdge = 560;
-
-        /// <summary>JPEG 质量 70～78 更省空间。</summary>
-        private const long JpegQuality = 85L;
-
-        /// <summary>同一 skinId 同时只允许一条下载，避免 Move 冲突。</summary>
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> _skinIdLocks = new();
-
-        private readonly object _pendingUiLock = new();
-        private readonly List<Action> _pendingUi = new();
-        private System.Windows.Forms.Timer? _uiFlushTimer;
-
-        #endregion
-
-        #region 构造
-
-        public ChampionSkinBrowser(LeagueConfig config)
+        this.config = config;
+        this.account = account;
+        this.archive = archive;
+        this.live = live;
+        this.skins = skins;
+        plans = archive.LoadPlans(account.Key);
+        theme = new PickerTheme(config);
+        Text = $"联盟视界   ·   收藏中心     /     {account.Label}";
+        StartPosition = FormStartPosition.CenterParent;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(DeviceDpi, DeviceDpi);
+        BackColor = theme.Surface;
+        ForeColor = theme.Ink;
+        Font = new Font("Microsoft YaHei UI", 9);
+        MinimumSize = new Size(D(922), D(560));
+        Size = new Size(D(1200), D(815));
+        HandleCreated += (_, _) => ThemeDrawing.Caption(this, theme.Night);
+        var header = Flow(94);
+        header.Padding = new Padding(D(12),D(8),0,0);
+        champions = ActionButton("英雄", 80, () => Switch(false));
+        outfits = ActionButton("皮肤", 80, () => Switch(true));
+        summary = Label("", 390, 31, true);
+        queue = SelectBox(135, Queues.Select(id => id == -1 ? "账号通用" : GameMod.GetModeName(id)), 0);
+        header.Controls.AddRange([champions, outfits, summary, ActionButton("分类统计", 86, Stats), Label("预选方案", 64), queue]);
+        header.SetFlowBreak(queue, true);
+        query = new TextBox { Width = D(200), PlaceholderText = "搜索英雄、称号、皮肤", BackColor = theme.Surface,
+            ForeColor = theme.Ink, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(D(4), D(8), D(8),0) };
+        lane = SelectBox(100, Lanes, 0);
+        filter = SelectBox(118, ["全部", "已拥有", "未拥有", "我的收藏", "有皮肤", "有炫彩", "已预选"], skins ? 1 : 0);
+        sort = SelectBox(110, ["名称排序", "熟练度最高", "出场最多", "皮肤最多", "预选优先"], 0);
+        count = Label("", 95);
+        header.Controls.AddRange([query, lane, filter, sort, count,
+            ActionButton("重置筛选", 88, () => Switch(this.skins)),
+            ActionButton("清理图片", 88, async () => await Clean())]);
+        header.Dock = DockStyle.Top;
+        status = Label("", 600, 32);
+        status.Dock = DockStyle.Bottom;
+        status.Padding = new Padding(D(12),0,0,0);
+        status.BackColor = theme.Paper;
+        detail = Flow(100);
+        detail.Width = D(323);
+        detail.Dock = DockStyle.Right;
+        detail.AutoScroll = true;
+        detail.Padding = new Padding(D(8));
+        gallery = new Gallery(http, theme);
+        Controls.AddRange([gallery, detail, header, status]);
+        gallery.Changed += Display;
+        query.TextChanged += (_, _) => Render();
+        foreach (var box in new[] { queue, lane, sort, filter }) box.SelectionChangeCommitted += (_, _) => Render();
+        theme.Buttons([champions, outfits], skins ? outfits : champions);
+        watch.Tick += (_, _) => { if (!live()) Close(); };
+        Shown += async (_, _) =>
         {
-            InitializeComponent();
+            watch.Start();
+            await LoadInventory(http, games, closing.Token);
+        };
+    }
 
-            typeof(Control).GetProperty("DoubleBuffered",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .SetValue(flpCards, true);
-
-            // 窗体可选
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            UpdateStyles();
-
-            _uiFlushTimer = new System.Windows.Forms.Timer { Interval = 120 };
-            _uiFlushTimer.Tick += (_, _) => FlushPendingUi();
-            _uiFlushTimer.Start();
-
-            _config = config ?? throw new ArgumentNullException(nameof(config));
-
-            if (txtSearch != null)
-                txtSearch.PlaceholderText = "搜索英雄（中文/称号/英文）";
-
-            chkOwnedOnly.Checked = _config.SkinBrowserOwnedOnly;
-            if (chkHasSkinOnly != null)
-                chkHasSkinOnly.Checked = _config.SkinBrowserHasSkinOnly;
-
-            BindUiEvents();
-            Load += async (_, _) => await InitializeAsync();
-            FormClosing += ChampionSkinBrowser_FormClosing;
-        }
-
-        #endregion
-
-        #region UI 事件
-
-        private void BindUiEvents()
+    private async Task LoadInventory(HttpClient http, List<Game> games, CancellationToken token)
+    {
+        try
         {
-            btnAll.Click += (_, _) => OnPositionClick(ChampionPosition.All, btnAll);
-            btnTop.Click += (_, _) => OnPositionClick(ChampionPosition.Top, btnTop);
-            btnJungle.Click += (_, _) => OnPositionClick(ChampionPosition.Jungle, btnJungle);
-            btnMid.Click += (_, _) => OnPositionClick(ChampionPosition.Mid, btnMid);
-            btnAdc.Click += (_, _) => OnPositionClick(ChampionPosition.ADC, btnAdc);
-            btnSupport.Click += (_, _) => OnPositionClick(ChampionPosition.Support, btnSupport);
-            BtnClearPrefs.Click += BtnClearPrefs_Click;
-
-            _searchDebounce = new System.Windows.Forms.Timer { Interval = 280 };
-            _searchDebounce.Tick += (_, _) =>
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            var puuid = account.Key.Split('/')[1];
+            var id = await Inventory.Account(http, puuid, timeout.Token);
+            var masteries = FormMain.Globals.lcuClient.GetChampionMasteryAsync(puuid);
+            var data = await Task.Run(async () =>
             {
-                _searchDebounce!.Stop();
-                ApplyFilterAndRender();
-            };
-            txtSearch.TextChanged += (_, _) =>
+                var rows = await Inventory.Fetch(http, id, timeout.Token);
+                JArray scores;
+                try { scores = await masteries.WaitAsync(TimeSpan.FromSeconds(4),timeout.Token); }
+                catch (TimeoutException) { scores = []; }
+                return Inventory.Read(rows, scores, games);
+            }, token);
+            if (token.IsCancellationRequested || !live()) return;
+            if (data.Count == 0) throw new InvalidDataException();
+            heroes = data;
+            var all = data.SelectMany(h => h.Skins).ToArray();
+            static string Ratio(int n, int total) => total == 0 ? "—" : $"{n}/{total} ({n/(double)total:P0})";
+            summary.Text = $"英雄 {Ratio(data.Count(h => h.Owned),data.Count)}    皮肤 {Ratio(all.Count(s => s.Owned),all.Length)}    炫彩 {all.Sum(s => s.Colors.Count)}";
+            gallery.Empty = "没有符合筛选条件的藏品";
+            Render();
+            _ = Task.Run(() =>
             {
-                _searchDebounce!.Stop();
-                _searchDebounce.Start();
-            };
-
-            chkOwnedOnly.CheckedChanged += (_, _) =>
-            {
-                _config.SkinBrowserOwnedOnly = chkOwnedOnly.Checked;
-                ApplyFilterAndRender();
-            };
-            if (chkHasSkinOnly != null)
-            {
-                chkHasSkinOnly.CheckedChanged += (_, _) =>
-                {
-                    _config.SkinBrowserHasSkinOnly = chkHasSkinOnly.Checked;
-                    ApplyFilterAndRender();
-                };
-            }
-        }
-
-        private void OnPositionClick(ChampionPosition pos, Button btn)
-        {
-            _currentPosition = pos;
-            HighlightPositionButton(btn);
-            ApplyFilterAndRender();
-        }
-
-        private void HighlightPositionButton(Button active)
-        {
-            foreach (var b in new[] { btnAll, btnTop, btnJungle, btnMid, btnAdc, btnSupport })
-            {
-                b.BackColor = SystemColors.Control;
-                b.ForeColor = SystemColors.ControlText;
-                b.Font = new Font(b.Font, FontStyle.Regular);
-            }
-            active.BackColor = Color.FromArgb(0, 120, 215);
-            active.ForeColor = Color.White;
-            active.Font = new Font(active.Font, FontStyle.Bold);
-        }
-
-        private void SetBusy(bool busy)
-        {
-            UseWaitCursor = busy;
-            btnAll.Enabled = btnTop.Enabled = btnJungle.Enabled =
-                btnMid.Enabled = btnAdc.Enabled = btnSupport.Enabled = !busy;
-            txtSearch.Enabled = !busy;
-            chkOwnedOnly.Enabled = !busy;
-            if (chkHasSkinOnly != null) chkHasSkinOnly.Enabled = !busy;
-            BtnClearPrefs.Enabled = !busy;
-        }
-
-        #endregion
-
-        #region 初始化 / 库存
-
-        private async Task InitializeAsync()
-        {
-            // 开头，加载完成前先藏起 flpCards
-            flpCards.Visible = false;
-            flpCards.SuspendLayout();
-
-            _loadCts?.Cancel();
-            _loadCts = new CancellationTokenSource();
-            var token = _loadCts.Token;
-
-            try
-            {
-                SetBusy(true);
-                lblStats.Text = "正在加载英雄数据...";
-
-                _championManager = Globals.resLoading.ChampionManager;
-                await _championManager.InitializeAsync(forceRefresh: false);
-
-                if (_championManager.AllChampions.Count == 0)
-                {
-                    lblStats.Text = "未加载到英雄数据";
-                    return;
-                }
-
-                var ownedSkinsByChamp = await LoadOwnedSkinsAsync();
-                _config.PreferredChampionSkins ??= new Dictionary<int, int>();
-                _allModels.Clear();
-
-                foreach (var champ in _championManager.AllChampions.OrderBy(c => c.Name))
-                {
-                    int defaultSkinId = champ.Id * 1000;
-                    ownedSkinsByChamp.TryGetValue(champ.Id, out var skinList);
-                    skinList ??= new List<SkinThumbItem>();
-
-                    if (!skinList.Any(s => s.IsBase))
-                    {
-                        skinList.Insert(0, new SkinThumbItem
-                        {
-                            SkinId = defaultSkinId,
-                            Name = "默认",
-                            IsBase = true
-                        });
-                    }
-
-                    bool isOwned = ownedSkinsByChamp.ContainsKey(champ.Id);
-                    int preferred = 0;
-                    if (_config.PreferredChampionSkins.TryGetValue(champ.Id, out int pref)
-                        && pref > 0 && pref % 1000 != 0)
-                        preferred = pref;
-
-                    _allModels.Add(new ChampionSkinCardModel
-                    {
-                        ChampionId = champ.Id,
-                        Name = champ.Name,
-                        Title = champ.Title,
-                        Alias = champ.Alias,
-                        IsOwned = isOwned,
-                        DefaultSkinId = defaultSkinId,
-                        PreferredSkinId = preferred,
-                        Skins = skinList.OrderBy(s => s.IsBase ? 0 : 1).ThenBy(s => s.SkinId).ToList()
-                    });
-                }
-
-                _dataReady = true;
-                HighlightPositionButton(btnAll);
-                EnsureCardPool();          // 只建空壳
-                ApplyFilterAndRender();    // 显示可见卡，发起本地上图（不 await 下载）
-
-                flpCards.ResumeLayout(true);
-                flpCards.Visible = true;
-                SetBusy(false);            // 立刻结束转圈 —— 必须在 Preload 之前
-
-                _ = LoadSkinThumbsAsync();
-                // 纯后台，不要 await
-                _ = PreloadAllOwnedSkinImagesAsync(ownedSkinsByChamp, token);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[ChampionSkinBrowser] 初始化失败: {ex}");
-                MessageBox.Show($"加载失败：{ex.Message}", "错误",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-            finally
-            {
-                SetBusy(false);
-            }
-        }
-
-        private async Task<Dictionary<int, List<SkinThumbItem>>> LoadOwnedSkinsAsync()
-        {
-            var result = new Dictionary<int, List<SkinThumbItem>>();
-            try
-            {
-                var summoner = await Globals.lcuClient.GetCurrentSummoner();
-                string? sid = summoner?["summonerId"]?.ToString();
-                if (string.IsNullOrEmpty(sid))
-                {
-                    Debug.WriteLine("[ChampionSkinBrowser] 无 summonerId");
-                    return result;
-                }
-
-                var http = Globals.lcuClient.Client
-                    ?? throw new InvalidOperationException("LCU Client 未就绪");
-
-                var resp = await http.GetAsync($"lol-champions/v1/inventories/{sid}/skins-minimal");
-                string body = await resp.Content.ReadAsStringAsync();
-                Debug.WriteLine(
-                    $"[ChampionSkinBrowser] skins-minimal status={resp.StatusCode} len={body?.Length}");
-                if (!resp.IsSuccessStatusCode) return result;
-
-                foreach (var t in JArray.Parse(body))
-                {
-                    if (t is not JObject o) continue;
-                    if (!(o["ownership"]?["owned"]?.Value<bool>() ?? false)) continue;
-
-                    int skinId = o["id"]?.Value<int>() ?? 0;
-                    int champId = o["championId"]?.Value<int>() ?? 0;
-                    if (champId <= 0 && skinId > 0) champId = skinId / 1000;
-                    if (champId <= 0) continue;
-
-                    bool isBase = o["isBase"]?.Value<bool>() ?? (skinId % 1000 == 0);
-                    string name = o["name"]?.ToString() ?? (isBase ? "默认" : skinId.ToString());
-
-                    // 优先 splash / loadScreen，避免先拿到方图 tile
-                    string? assetPath =
-                        o["splashPath"]?.ToString()
-                        ?? o["uncenteredSplashPath"]?.ToString()
-                        ?? o["loadScreenPath"]?.ToString()
-                        ?? o["tilePath"]?.ToString()
-                        ?? o["tileUrl"]?.ToString();
-
-                    if (!result.TryGetValue(champId, out var list))
-                    {
-                        list = new List<SkinThumbItem>();
-                        result[champId] = list;
-                    }
-                    if (list.Any(x => x.SkinId == skinId)) continue;
-
-                    list.Add(new SkinThumbItem
-                    {
-                        SkinId = skinId,
-                        Name = name,
-                        IsBase = isBase,
-                        TilePath = string.IsNullOrWhiteSpace(assetPath) ? null : assetPath.Trim()
-                    });
-                }
-
-                int nonBase = result.Values.Sum(l => l.Count(s => !s.IsBase && s.SkinId % 1000 != 0));
-                Debug.WriteLine($"[ChampionSkinBrowser] 英雄数={result.Count}, 非默认皮肤={nonBase}");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[ChampionSkinBrowser] LoadOwnedSkinsAsync: {ex.Message}");
-            }
-            return result;
-        }
-
-        #endregion
-
-        #region 卡片池 / 过滤
-
-        private void EnsureCardPool()
-        {
-            if (_cardPool.Count > 0) return;
-
-            flpCards.SuspendLayout();
-            try
-            {
-                foreach (var model in _allModels)
-                {
-                    var card = new ChampionSkinCard();
-                    card.SetImageCache(_imgCache);
-                    card.Bind(model);
-                    card.PreferredSkinChanged += OnPreferredSkinChanged;
-                    card.Visible = false;
-                    _cardPool[model.ChampionId] = card;
-                    //flpCards.Controls.Add(card);  // 确认不要预先全加进 flpCards
-                }
-            }
-            finally
-            {
-                flpCards.ResumeLayout(true);
-            }
-        }
-
-        private void ApplyFilterAndRender()
-        {
-            if (!_dataReady || _isRendering) return;
-            _isRendering = true;
-            try
-            {
-                EnsureCardPool();
-
-                // 筛选一变，丢掉还没刷完的旧 UI 任务，避免和拖动抢消息
-                lock (_pendingUiLock)
-                    _pendingUi.Clear();
-
-                string keyword = txtSearch.Text?.Trim() ?? "";
-                bool ownedOnly = chkOwnedOnly.Checked;
-                bool hasSkinOnly = chkHasSkinOnly?.Checked ?? false;
-
-                IEnumerable<ChampionSkinCardModel> q = _allModels;
-
-                if (_currentPosition != ChampionPosition.All)
-                {
-                    q = q.Where(m =>
-                    {
-                        var c = _championManager.GetChampionById(m.ChampionId);
-                        return c != null && c.GetPositions().Contains(_currentPosition);
-                    });
-                }
-
-                if (ownedOnly)
-                    q = q.Where(m => m.IsOwned);
-
-                if (hasSkinOnly)
-                    q = q.Where(m => m.Skins.Any(s => !s.IsBase && s.SkinId % 1000 != 0));
-
-                if (!string.IsNullOrEmpty(keyword))
-                {
-                    q = q.Where(m =>
-                        m.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                        m.Title.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                        m.Alias.Contains(keyword, StringComparison.OrdinalIgnoreCase));
-                }
-
-                var list = q.OrderBy(m => m.Name).ToList();
-
-                flpCards.SuspendLayout();
-                try
-                {
-                    // 关键：只把「当前列表」放进容器，其它卡留在池子里但不参与布局
-                    flpCards.Controls.Clear();
-
-                    foreach (var model in list)
-                    {
-                        if (!_cardPool.TryGetValue(model.ChampionId, out var card)) continue;
-                        card.Visible = true;
-                        flpCards.Controls.Add(card);
-                    }
-                }
-                finally
-                {
-                    flpCards.ResumeLayout(true);
-                }
-
-                int withSkin = list.Count(m => m.Skins.Any(s => !s.IsBase && s.SkinId % 1000 != 0));
-                lblStats.Text = $"共 {list.Count} 英雄，其中 {withSkin} 个有皮肤";
-
-                _ = LoadHeroIconsAsync();
-                _ = LoadSkinThumbsAsync();
-            }
-            finally
-            {
-                _isRendering = false;
-            }
-        }
-
-        #endregion
-
-        #region 英雄头像补图
-
-        private async Task LoadHeroIconsAsync()
-        {
-            foreach (Control c in flpCards.Controls)
-            {
-                if (c is not ChampionSkinCard card || !card.Visible) continue;
-                if (card.Tag is not int champId) continue;
-                if (card.HasHeroImage) continue;
-                try
-                {
-                    var img = await Globals.resLoading.GetChampionIconAsync(champId);
-                    if (img != null && !card.IsDisposed)
-                        card.SetHeroImage(img);
-                }
-                catch { }
-            }
-        }
-
-        #endregion
-
-        #region 皮肤路径 / 清理
-
-        private static string SkinCacheDir =>
-            Path.Combine(Application.StartupPath, "Assets", "skins");
-
-        private static string SkinJpgPath(string cacheDir, int skinId) =>
-            Path.Combine(cacheDir, $"{skinId}.jpg");
-
-        private static bool IsValidSkinFile(string path)
-        {
-            try { return File.Exists(path) && new FileInfo(path).Length >= 256; }
-            catch { return false; }
-        }
-
-        /// <summary>优先 .jpg，兼容旧 .png。</summary>
-        private static string? ResolveSkinFile(string cacheDir, int skinId)
-        {
-            string jpg = SkinJpgPath(cacheDir, skinId);
-            if (IsValidSkinFile(jpg)) return jpg;
-            string png = Path.Combine(cacheDir, $"{skinId}.png");
-            if (IsValidSkinFile(png)) return png;
-            return null;
-        }
-
-        private static void CleanupCorruptSkinCache(string cacheDir)
-        {
-            if (!Directory.Exists(cacheDir)) return;
-            foreach (var f in Directory.GetFiles(cacheDir, "*.*"))
-            {
-                try
-                {
-                    string ext = Path.GetExtension(f).ToLowerInvariant();
-                    if (ext is not (".png" or ".jpg" or ".jpeg" or ".tmp")) continue;
-                    if (new FileInfo(f).Length < 256)
-                        File.Delete(f);
-                }
-                catch { }
-            }
-        }
-
-        #endregion
-
-        #region 可见皮肤补图 + 预缓存
-
-        private async Task LoadSkinThumbsAsync()
-        {
-            string cacheDir = SkinCacheDir;
-            if (!Directory.Exists(cacheDir))
-                Directory.CreateDirectory(cacheDir);
-
-            // UI 线程收集可见卡，避免跨线程碰 Controls
-            var jobs = new List<(ChampionSkinCard card, int skinId, string path, bool isPreview)>();
-
-            foreach (Control c in flpCards.Controls)
-            {
-                if (c is not ChampionSkinCard card || !card.Visible) continue;
-                if (card.Tag is not int champId) continue;
-
-                var model = _allModels.FirstOrDefault(m => m.ChampionId == champId);
-                if (model == null) continue;
-
-                int previewId = model.PreferredSkinId > 0 && model.PreferredSkinId % 1000 != 0
-                    ? model.PreferredSkinId
-                    : model.DefaultSkinId;
-
-                foreach (var skin in model.Skins)
-                {
-                    string? path = ResolveSkinFile(cacheDir, skin.SkinId);
-                    if (path == null) continue;
-                    jobs.Add((card, skin.SkinId, path, skin.SkinId == previewId));
-                }
-            }
-
-            if (jobs.Count == 0)
-            {
-                //Debug.WriteLine("[皮肤图] LoadSkinThumbsAsync: 可见卡无本地皮肤文件");
-                return;
-            }
-
-            //Debug.WriteLine($"[皮肤图] LoadSkinThumbsAsync: 本地待上图 {jobs.Count} 个");
-
-            await Task.Run(() =>
-            {
-                // 按 card 分组，每张卡只进 UI 一次
-                foreach (var group in jobs.GroupBy(j => j.card))
-                {
-                    var card = group.Key;
-                    if (card.IsDisposed) continue;
-
-                    var thumbPairs = new List<(int skinId, Image img)>();
-                    bool needPreview = false;
-                    int previewSkinId = 0;
-
-                    foreach (var job in group)
-                    {
-                        var thumb = _imgCache.GetOrLoad($"skin:{job.skinId}:50", () =>
-                            SkinBrowserImageCache.LoadCroppedFromFile(job.path, 50, 50)
-                            ?? SkinBrowserImageCache.LoadScaledFromFile(job.path, 50, 50));
-                        if (thumb != null)
-                            thumbPairs.Add((job.skinId, thumb));
-
-                        if (job.isPreview)
-                        {
-                            needPreview = true;
-                            previewSkinId = job.skinId;
-                            // 后台先解大图进缓存
-                            _imgCache.GetOrLoad($"skin:{job.skinId}:250x360", () =>
-                                SkinBrowserImageCache.LoadCroppedFromFile(job.path, 250, 360)
-                                ?? SkinBrowserImageCache.LoadScaledFromFile(job.path, 250, 360));
-                        }
-                    }
-
-                    var pairs = thumbPairs;
-                    var cardRef = card;
-                    var prev = needPreview;
-                    EnqueueUi(() =>
-                    {
-                        if (cardRef.IsDisposed) return;
-                        foreach (var (skinId, img) in pairs)
-                            cardRef.SetSkinImage(skinId, img);
-                        if (prev)
-                            cardRef.RefreshPreviewFromDisk(); // 此时几乎必命中缓存
-                    });
-                }
-            }).ConfigureAwait(true);
-        }
-
-        // ApplySkinFileToCard 改为异步解码示例（可选优化）
-        private void ApplySkinFileToCard(ChampionSkinCard card, int skinId, string path)
-        {
-            if (card.IsDisposed || !IsValidSkinFile(path)) return;
-
-            // 已在内存则直接用
-            var cached = _imgCache.Get($"skin:{skinId}:50");
-            if (cached != null)
-            {
-                card.SetSkinImage(skinId, cached);
-                return;
-            }
-
-            string pathCopy = path;
-            int id = skinId;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                Image? img = null;
-                try
-                {
-                    img = SkinBrowserImageCache.LoadCroppedFromFile(pathCopy, 50, 50)
-                       ?? SkinBrowserImageCache.LoadScaledFromFile(pathCopy, 50, 50);
-                }
-                catch { return; }
-
-                if (img == null || card.IsDisposed) return;
-                try
-                {
-                    EnqueueUi(() =>
-                    {
-                        if (card.IsDisposed) return;
-                        var toUse = _imgCache.GetOrLoad($"skin:{id}:50", () => img);
-                        card.SetSkinImage(id, toUse ?? img);
-                    });
-                }
-                catch { }
+                try { SkinBrowserImageCache.Trim(SkinBrowserImageCache.Root, SkinBrowserImageCache.DiskLimit); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             });
         }
-
-        private async Task PreloadAllOwnedSkinImagesAsync(
-            Dictionary<int, List<SkinThumbItem>> owned,
-            CancellationToken token)
+        catch (Exception e) when (!token.IsCancellationRequested)
         {
-            if (!IsDisposed && IsHandleCreated)
-            {
-                try { BeginInvoke(new Action(() => _ = LoadSkinThumbsAsync())); }
-                catch { }
-            }
-
-            var http = Globals.lcuClient.Client;
-            if (http == null) return;
-
-            string cacheDir = SkinCacheDir;
-            Directory.CreateDirectory(cacheDir);
-            CleanupCorruptSkinCache(cacheDir);
-
-            var jobs = new List<(int champId, int skinId, string? tilePath)>();
-            foreach (var model in _allModels)
-            {
-                if (!model.IsOwned) continue;
-                foreach (var s in model.Skins)
-                {
-                    if (ResolveSkinFile(cacheDir, s.SkinId) != null) continue;
-                    jobs.Add((model.ChampionId, s.SkinId, s.TilePath));
-                }
-            }
-
-            int done = 0, fail = 0;
-            await Task.WhenAll(jobs.Select(async job =>
-            {
-                if (token.IsCancellationRequested) return;
-                try
-                {
-                    bool ok = await EnsureSkinFileCachedAsync(
-                        http, cacheDir, job.champId, job.skinId, job.tilePath)
-                        .ConfigureAwait(false);
-                    if (ok)
-                    {
-                        Interlocked.Increment(ref done);
-                        // 每成功一张，尝试刷新可见 UI（不整表重扫也可）
-                        NotifySkinFileReady(job.champId, job.skinId);
-                    }
-                    else Interlocked.Increment(ref fail);
-                }
-                catch { Interlocked.Increment(ref fail); }
-            })).ConfigureAwait(false);
-
-            Debug.WriteLine($"[皮肤图] 预缓存结束 ok≈{done} fail={fail}");
-            EnqueueUi(() => _ = LoadSkinThumbsAsync());
+            gallery.Empty = "库存暂不可用，请确认客户端已登录后重新打开。";
+            status.Text = e.GetType().Name;
+            gallery.Invalidate();
         }
+        catch (Exception) when (token.IsCancellationRequested) { }
+    }
 
-        private void NotifySkinFileReady(int championId, int skinId)
+    private void Switch(bool showSkins, int? champion = null)
+    {
+        skins = showSkins;
+        only = champion;
+        theme.Buttons([champions, outfits], skins ? outfits : champions);
+        query.Clear();
+        lane.SelectedIndex = sort.SelectedIndex = 0;
+        filter.SelectedIndex = skins ? 1 : 0;
+        Render();
+    }
+
+    private void Render(bool preserve = false)
+    {
+        if (heroes.Count == 0) return;
+        var order = plans.Order(Queue, config);
+        var list = heroes.Where(h => (only == null || only == h.Id) &&
+            (lane.SelectedIndex == 0 || h.Lanes.Contains((ChampionPosition)lane.SelectedIndex)));
+        list = sort.SelectedIndex switch
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            EnqueueUi(() =>
-            {
-                if (!_cardPool.TryGetValue(championId, out var card)) return;
-                if (card.IsDisposed || !card.Visible) return;
-
-                string? path = ResolveSkinFile(SkinCacheDir, skinId);
-                if (path == null) return;
-
-                ApplySkinFileToCard(card, skinId, path);
-                // 仅更新小格；大图等本批 Flush 后按需，或下面按选中判断
-                // 若要刷大图，至少避免每张 skin 都 Refresh：
-                // card.RefreshPreviewFromDisk();
-            });
-        }
-
-        #endregion
-
-        #region 下载写盘（JPEG）
-
-        private async Task<bool> EnsureSkinFileCachedAsync(
-        HttpClient lcuHttp,
-        string cacheDir,
-        int championId,
-        int skinId,
-        string? tilePathFromApi = null,
-        string? loadingScreenPath = null)
+            1 => list.OrderByDescending(h => h.Points),
+            2 => list.OrderByDescending(h => h.Games.Count),
+            3 => list.OrderByDescending(h => h.Skins.Count(s => s.Owned)),
+            4 => list.OrderBy(h => order.Contains(h.Id) ? order.IndexOf(h.Id) : int.MaxValue),
+            _ => list
+        };
+        var entries = new List<Entry>();
+        foreach (var hero in list)
         {
-            if (ResolveSkinFile(cacheDir, skinId) != null)
-                return true;
-
-            var idLock = _skinIdLocks.GetOrAdd(skinId, _ => new SemaphoreSlim(1, 1));
-            await idLock.WaitAsync().ConfigureAwait(false);
-            try
+            var w = plans.For(Queue, hero.Id, config);
+            int owned = hero.Skins.Count(s => s.Owned);
+            foreach (var skin in skins ? hero.Skins : new List<Outfit> { hero.Base })
             {
-                if (ResolveSkinFile(cacheDir, skinId) != null)
-                    return true;
-
-                await _skinDownloadLock.WaitAsync().ConfigureAwait(false);
-                try
+                bool have = skins ? skin.Owned : hero.Owned;
+                bool favorite = skins ? w.Favorites.Contains(skin.Id) : w.Favorites.Count > 0;
+                if (!(filter.SelectedIndex switch
                 {
-                    if (ResolveSkinFile(cacheDir, skinId) != null)
-                        return true;
-
-                    string cachePath = SkinJpgPath(cacheDir, skinId);
-                    int baseSkinId = championId * 1000;
-                    var lcuPaths = new List<string>();
-
-                    // API 给的优先（且不是 tile）
-                    if (!string.IsNullOrWhiteSpace(tilePathFromApi))
-                    {
-                        var p = tilePathFromApi.Trim();
-                        if (!p.StartsWith("/")) p = "/" + p;
-                        if (p.IndexOf("champion-tiles", StringComparison.OrdinalIgnoreCase) < 0)
-                            lcuPaths.Add(p);
-                    }
-
-                    // 标准 splash（原皮 skinId = champId*1000 同样适用）
-                    lcuPaths.Add($"/lol-game-data/assets/v1/champion-splashes/{championId}/{skinId}.jpg");
-                    lcuPaths.Add($"/lol-game-data/assets/v1/champion-splashes/uncentered/{championId}/{skinId}.jpg");
-
-                    // 仅一张 tile 兜底
-                    lcuPaths.Add($"/lol-game-data/assets/v1/champion-tiles/{championId}/{skinId}.jpg");
-
-                    foreach (var path in lcuPaths.Distinct(StringComparer.OrdinalIgnoreCase))
-                    {
-                        var bytes = await TryGetBytesFromLcuAsync(lcuHttp, path).ConfigureAwait(false);
-                        if (bytes == null) continue;
-                        if (SaveBytesAsCachedJpeg(bytes, cachePath))
-                            return true;
-                        if (ResolveSkinFile(cacheDir, skinId) != null)
-                            return true;
-                    }
-
-                    // 兜底：英雄头（仅占位，避免黑格）
-                    string champIcon = Path.Combine(
-                        Application.StartupPath, "Assets", "champion", $"{championId}.png");
-                    if (File.Exists(champIcon))
-                    {
-                        try
-                        {
-                            var iconBytes = await File.ReadAllBytesAsync(champIcon).ConfigureAwait(false);
-                            if (SaveBytesAsCachedJpeg(iconBytes, cachePath))
-                            {
-                                Debug.WriteLine($"[皮肤图] skin={skinId} 使用英雄头占位");
-                                return true;
-                            }
-                        }
-                        catch { }
-                    }
-
-                    if (ResolveSkinFile(cacheDir, skinId) != null)
-                        return true;
-
-                    Debug.WriteLine($"[皮肤图] 全部失败 skin={skinId} champ={championId}");
-                    return false;
-                }
-                finally
-                {
-                    _skinDownloadLock.Release();
-                }
-            }
-            finally
-            {
-                idLock.Release();
+                    1 => have, 2 => !have, 3 => favorite, 4 => owned > 0,
+                    5 => skins ? skin.Colors.Count > 0 : hero.Skins.Any(s => s.Colors.Count > 0),
+                    6 => order.Contains(hero.Id), _ => true
+                })) continue;
+                if (!$"{hero.Name} {hero.Title} {hero.Alias} {skin.Name}".Contains(query.Text.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                string badge = !have ? "未拥有" : favorite ? "★ 收藏" : "";
+                if (skins && w.Preferred == skin.Id) badge += " 首选";
+                if (!skins && order.Contains(hero.Id)) badge += $" 预选 {order.IndexOf(hero.Id)+1}";
+                entries.Add(new(hero, skin, skins ? skin.Name : $"{hero.Name}   {hero.Title}",
+                    skins ? $"{hero.Name}    炫彩 {skin.Colors.Count}" : $"皮肤 {owned}/{hero.Skins.Count}    {hero.Mastery}", badge.Trim()));
             }
         }
+        count.Text = $"{entries.Count} 项";
+        gallery.Render(entries, preserve);
+        status.Text = $"当前方案 · {queue.Text}     自动换肤{(config.EnableAutoSkinSelect ? "已开启" : "已关闭")}     " +
+            (Queue == -1 ? "各模式未单独设置的英雄沿用通用方案" :
+            $"英雄预选{(config.Preliminary?.EnableAutoPreliminary == true && Services.AutoPickService.Enabled(config,Queue) ? "已开启" : "未开启或不支持")}") +
+            "     开关位于功能配置，方案修改即时保存";
+    }
 
-        private static async Task<byte[]?> TryGetBytesFromLcuAsync(HttpClient http, string path)
+    private void Save(Action change)
+    {
+        if (!live()) { Close(); return; }
+        try
         {
-            try
+            change();
+            archive.SavePlans(account, plans);
+            Render(true);
+        }
+        catch (Exception)
+        {
+            MessageBox.Show(this, "收藏方案未能保存。请检查本地档案权限及磁盘空间。", "保存失败");
+            Close();
+        }
+    }
+
+    private void Display(Entry? item)
+    {
+        detail.SuspendLayout();
+        var scroll = -detail.AutoScrollPosition.Y;
+        detail.AutoScrollPosition = Point.Empty;
+        while (detail.Controls.Count > 0) detail.Controls[0].Dispose();
+        if (item != null) BuildDetail(item);
+        detail.ResumeLayout(true);
+        if (item != null && detail.Tag as int? == item.Skin.Id) detail.AutoScrollPosition = new Point(0,scroll);
+        detail.Tag = item?.Skin.Id;
+    }
+
+    private void Stats()
+    {
+        if (heroes.Count == 0) return;
+        Display(null);
+        void Row(string name, List<Hero> group)
+        {
+            var all = group.SelectMany(h => h.Skins).ToList();
+            detail.Controls.Add(Label($"{name}    英雄 {group.Count(h => h.Owned)}/{group.Count}    皮肤 {all.Count(s => s.Owned)}/{all.Count}",282));
+        }
+        detail.Controls.Add(Label("分路收藏 · 多位置英雄重复计入",282,35,true));
+        for (int i = 1; i < Lanes.Length; i++)
+            Row(Lanes[i], heroes.Where(h => h.Lanes.Contains((ChampionPosition)i)).ToList());
+        Row("未分类", heroes.Where(h => h.Lanes.Count == 0).ToList());
+        detail.Controls.Add(Label("英雄皮肤数量分布 · 不含原画",282,35,true));
+        foreach (var (name, low, high) in new[] { ("没有皮肤",0,0), ("1 至 4 款",1,4), ("5 至 9 款",5,9), ("10 款以上",10,int.MaxValue) })
+        {
+            int n = heroes.Count(h => { int k = h.Skins.Count(s => s.Owned); return k >= low && k <= high; });
+            detail.Controls.Add(Label($"{name}     {n} 位英雄   {n/(double)heroes.Count:P1}",282));
+        }
+        detail.Controls.Add(ActionButton("返回详情",282, () => Display(gallery.Current)));
+    }
+
+    private void BuildDetail(Entry item)
+    {
+        var h = item.Hero;
+        var s = item.Skin;
+        var w = plans.For(Queue, h.Id, config);
+        void Edit(Action<Wardrobe> edit) => Save(() => edit(plans.Edit(Queue, h.Id, config)));
+        void Add(params Control[] controls) => detail.Controls.AddRange(controls);
+        bool starred = w.Favorites.Contains(s.Id);
+        Add(Label(skins ? s.Name : h.Name + "   " + h.Title, 282, 35, true),
+            Label($"{h.Name}   ·   已拥有皮肤 {h.Skins.Count(a => a.Owned)}/{h.Skins.Count}   收藏 {w.Favorites.Count}",282,23));
+        if (!skins)
+        {
+            Add(ActionButton("查看该英雄的皮肤", 282, () => Switch(true, h.Id)));
+        }
+        else if (s.Owned)
+        {
+            Add(ActionButton(starred ? "★ 取消收藏" : "☆ 加入收藏", 137, () => Edit(p =>
             {
-                using var resp = await http.GetAsync(path).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) return null;
-                var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                return bytes.Length >= 256 ? bytes : null;
-            }
-            catch { return null; }
-        }
-
-        private static Bitmap ScaleToMaxEdge(Image src, int maxEdge)
-        {
-            int w = src.Width, h = src.Height;
-            if (w <= maxEdge && h <= maxEdge)
-                return new Bitmap(src);
-
-            double r = Math.Min((double)maxEdge / w, (double)maxEdge / h);
-            int nw = Math.Max(1, (int)(w * r));
-            int nh = Math.Max(1, (int)(h * r));
-            var bmp = new Bitmap(nw, nh);
-            using var g = Graphics.FromImage(bmp);
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            g.DrawImage(src, 0, 0, nw, nh);
-            return bmp;
-        }
-
-        /// <summary>
-        /// 解码 → 缩边 → 转 24bpp → JPEG 原子写盘；删除同 id 旧 png。
-        /// </summary>
-        private static bool SaveBytesAsCachedJpeg(byte[] bytes, string cachePath)
-        {
-            if (bytes == null || bytes.Length < 256) return false;
-
-            string? dir = Path.GetDirectoryName(cachePath);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            string tmp = Path.Combine(
-                dir ?? Path.GetTempPath(),
-                $"{Path.GetFileNameWithoutExtension(cachePath)}_{Guid.NewGuid():N}.tmp");
-
-            try
+                if (starred) p.Favorites.Remove(s.Id); else p.Favorites.Add(s.Id);
+            })), ActionButton(w.Preferred == s.Id ? "取消首选" : "设为首选", 137, () => Edit(p =>
             {
-                using var ms = new MemoryStream(bytes);
-                using var src = Image.FromStream(ms);
-                using var scaled = ScaleToMaxEdge(src, SkinCacheMaxEdge);
-                using var rgb = ToJpegCompatibleBitmap(scaled);
-
-                var jpegCodec = ImageCodecInfo.GetImageEncoders()
-                    .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
-                if (jpegCodec == null) return false;
-
-                using (var ep = new EncoderParameters(1))
-                {
-                    ep.Param[0] = new EncoderParameter(Encoder.Quality, JpegQuality);
-                    rgb.Save(tmp, jpegCodec, ep);
-                }
-
-                var fi = new FileInfo(tmp);
-                if (!fi.Exists || fi.Length < 256)
-                {
-                    try { File.Delete(tmp); } catch { }
-                    return false;
-                }
-
-                // 目标已存在时先删，避免「无法创建该文件」
-                for (int i = 0; i < 5; i++)
-                {
-                    try
-                    {
-                        if (File.Exists(cachePath))
-                            File.Delete(cachePath);
-                        File.Move(tmp, cachePath);
-                        break;
-                    }
-                    catch (IOException) when (i < 4)
-                    {
-                        Thread.Sleep(30);
-                        // 若目标已是有效文件，视为成功
-                        if (IsValidSkinFile(cachePath))
-                        {
-                            try { File.Delete(tmp); } catch { }
-                            return true;
-                        }
-                    }
-                }
-
-                if (!IsValidSkinFile(cachePath))
-                {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    return false;
-                }
-
-                string legacyPng = Path.ChangeExtension(cachePath, ".png");
-                if (!string.IsNullOrEmpty(legacyPng) && File.Exists(legacyPng))
-                {
-                    try { File.Delete(legacyPng); } catch { }
-                }
-
-                return true;
-            }
-            catch (Exception ex)
+                p.Preferred = p.Preferred == s.Id ? 0 : s.Id;
+                p.Rotation = Rotation.Fixed;
+            })));
+        }
+        else Add(Label("未拥有此皮肤，仅可预览",282));
+        if (s.Owned && s.Colors.Count > 0)
+        {
+            int ch = w.Chromas.GetValueOrDefault(s.Id);
+            var colors = SelectBox(208, ["原色","随机已有炫彩", .. s.Colors.Select(c => c.Name)],
+                ch == -1 ? 1 : ch > 0 && s.Colors.Any(c => c.Id == ch) ? 2 + s.Colors.FindIndex(c => c.Id == ch) : 0);
+            colors.SelectionChangeCommitted += (_, _) =>
             {
-                // 竞态下目标已写好 → 成功
-                if (IsValidSkinFile(cachePath))
-                    return true;
-                Debug.WriteLine($"[皮肤图] JPEG 写盘失败: {ex.Message}");
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 转成 JPEG 可写的 24bppRgb，避免 GDI+ generic error。
-        /// </summary>
-        private static Bitmap ToJpegCompatibleBitmap(Image src)
-        {
-            var bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb);
-            using var g = Graphics.FromImage(bmp);
-            g.Clear(Color.Black);
-            g.DrawImage(src, 0, 0, src.Width, src.Height);
-            return bmp;
-        }
-
-        #endregion
-
-        #region 偏好 / 清除 / 关窗
-
-        private void OnPreferredSkinChanged(int championId, int skinId)
-        {
-            _config.PreferredChampionSkins ??= new Dictionary<int, int>();
-            if (skinId <= 0 || skinId % 1000 == 0)
-                _config.PreferredChampionSkins.Remove(championId);
-            else
-                _config.PreferredChampionSkins[championId] = skinId;
-
-            var m = _allModels.FirstOrDefault(x => x.ChampionId == championId);
-            if (m != null)
-                m.PreferredSkinId = (skinId <= 0 || skinId % 1000 == 0) ? 0 : skinId;
-
-            if (_cardPool.TryGetValue(championId, out var card))
-                card.RefreshPreference(m?.PreferredSkinId ?? 0);
-
-            if (Owner is FormMain main)
-                main.SaveAppConfig();
-
-            Debug.WriteLine($"[ChampionSkinBrowser] 偏好 champ={championId} skin={skinId}");
-        }
-
-        private void BtnClearPrefs_Click(object? sender, EventArgs e)
-        {
-            if (MessageBox.Show(
-                    "确定清除全部皮肤预选并恢复为默认皮？",
-                    "清除皮肤预选恢复默认",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-
-            _config.PreferredChampionSkins ??= new Dictionary<int, int>();
-            _config.PreferredChampionSkins.Clear();
-            foreach (var m in _allModels)
-                m.PreferredSkinId = 0;
-            foreach (var card in _cardPool.Values)
-                card.RefreshPreference(0);
-
-            if (Owner is FormMain main)
-                main.SaveAppConfig();
-            ApplyFilterAndRender();
-        }
-
-        private void ChampionSkinBrowser_FormClosing(object? sender, FormClosingEventArgs e)
-        {
-            try
-            {
-                _searchDebounce?.Stop();
-                _searchDebounce?.Dispose();
-                _searchDebounce = null;
-                _loadCts?.Cancel();
-
-                _uiFlushTimer?.Stop();
-                _uiFlushTimer?.Dispose();
-                _uiFlushTimer = null;
-
-                // 解绑即可，不要在这里 Controls.Clear / 逐张 Dispose
-                foreach (var card in _cardPool.Values)
+                int choice = colors.SelectedIndex;
+                BeginInvoke(() => Edit(p =>
                 {
-                    try { card.PreferredSkinChanged -= OnPreferredSkinChanged; }
-                    catch { }
-                }
-                _cardPool.Clear();
-
-                // 图片缓存放到线程池释放（不要碰 Control）
-                var cache = _imgCache;
-                _imgCache = new SkinBrowserImageCache();
-                ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    try { cache?.Dispose(); } catch { }
-                });
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[ChampionSkinBrowser] FormClosing: {ex.Message}");
-            }
-
-            // 不要：Opacity/Visible 花活 + 后台 Clear 控件
-            // 窗体关时框架会自己 Dispose 子控件
+                    p.Chromas[s.Id] = choice switch { 0 => 0, 1 => -1, _ => s.Colors[choice - 2].Id };
+                    if (p.Rotation == Rotation.Fixed) p.Preferred = s.Id;
+                }));
+            };
+            Add(Label("炫彩",66), colors);
         }
-
-        #endregion
-
-        private void EnqueueUi(Action action)
+        var rotation = SelectBox(208, ["固定首选皮肤","随机收藏皮肤","随机已拥有皮肤"], (int)w.Rotation);
+        rotation.SelectionChangeCommitted += (_, _) =>
         {
-            if (IsDisposed || action == null) return;
-            lock (_pendingUiLock)
-                _pendingUi.Add(action);
-        }
-
-        private void FlushPendingUi()
+            var choice = (Rotation)rotation.SelectedIndex;
+            BeginInvoke(() => Edit(p => p.Rotation = choice));
+        };
+        Add(Label("换肤",66), rotation);
+        var preferred = h.Skins.Find(a => a.Id == w.Preferred && a.Owned);
+        Add(Label(w.Rotation switch
         {
-            if (IsDisposed) return;
+            Rotation.Favorites => w.Favorites.Count == 0 ? "未收藏任何皮肤，不会自动切换" : $"从 {w.Favorites.Count} 个收藏中随机选择",
+            Rotation.All => "每次选定英雄后随机使用已有皮肤",
+            _ => preferred?.Name ?? (w.Preferred == h.Base.Id ? "原画炫彩" : "未设置首选，保留客户端选择")
+        },282,23));
+        var order = plans.Order(Queue, config);
+        int index = order.IndexOf(h.Id);
+        Add(Label($"英雄预选  ·  {queue.Text}   ({order.Count})",282,27,true));
+        void ChangeOrder(int? move) => Save(() =>
+        {
+            if (index >= 0) order.RemoveAt(index);
+            if (move.HasValue) order.Insert(move.Value, h.Id);
+            plans.Plan(Queue).Priority = order;
+        });
+        var up = ActionButton("上移", 68, () => ChangeOrder(index - 1));
+        up.Enabled = index > 0;
+        var down = ActionButton("下移", 68, () => ChangeOrder(index + 1));
+        down.Enabled = index >= 0 && index < order.Count - 1;
+        Add(ActionButton(index < 0 ? "加入预选" : $"移除第 {index+1} 位", 130, () => ChangeOrder(index < 0 ? order.Count : null)), up, down);
+        Add(Label(order.Count == 0 ? "暂无预选，点击英雄可添加" :
+            string.Join("  ›  ", order.Select(id => heroes.Find(a => a.Id == id)?.Name ?? $"#{id}")),282,32));
+        Add(Label(h.Mastery,282,27,true), Label(h.Performance,282,23));
+        foreach (var match in h.Games.Take(5))
+            Add(Label($"{match.At:MM/dd}   {(match.Win ? "胜" : "负")}   {match.Kills}/{match.Deaths}/{match.Assists}   {match.Mode}",282,21));
+        Add(ActionButton("恢复本方案的默认设置",282, () =>
+        {
+            if (MessageBox.Show(this, $"清除「{queue.Text}」全部英雄的预选、换肤和收藏设置，恢复继承。继续吗？", "重置方案",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                Save(() => plans.Modes.Remove(Queue));
+        }));
+    }
 
-            const int maxPerTick = 12; // 每 120ms 最多处理 12 个上图动作
-            List<Action> batch;
-            lock (_pendingUiLock)
-            {
-                if (_pendingUi.Count == 0) return;
-                int n = Math.Min(maxPerTick, _pendingUi.Count);
-                batch = _pendingUi.GetRange(0, n);
-                _pendingUi.RemoveRange(0, n);
-            }
+    private FlowLayoutPanel Flow(int height) => new() { Height = D(height), BackColor = theme.Paper };
+    private Label Label(string text, int width, int height = 31, bool accent = false) => new()
+    {
+        Text = text, Width = D(width), Height = D(height), ForeColor = accent ? theme.Gold : theme.Secondary,
+        TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false, Margin = new Padding(D(3),D(3),D(3),0)
+    };
 
-            foreach (var a in batch)
-            {
-                try { a(); } catch { }
-            }
+    private Button ActionButton(string caption, int width, Action click)
+    {
+        var button = new Button { Text = caption, Width = D(width), Height = D(31), Margin = new Padding(D(3)) };
+        theme.Buttons([button],null);
+        button.Paint += (_,e) =>
+        {
+            if (button.Enabled) return;
+            using var bg = new SolidBrush(theme.Paper);
+            e.Graphics.FillRectangle(bg,Rectangle.Inflate(button.ClientRectangle,-1,-1));
+            TextRenderer.DrawText(e.Graphics,button.Text,button.Font,button.ClientRectangle,theme.Secondary,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        };
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private DeskPicker SelectBox(int width, IEnumerable<string> choices, int index)
+    {
+        var box = new DeskPicker(D(width)) { Margin = new Padding(D(3),D(5),D(3),D(3)),
+            Height = D(28), BackColor = theme.Surface, ForeColor = theme.Ink };
+        box.Items.AddRange(choices);
+        box.SelectedIndex = index;
+        return box;
+    }
+
+    private async Task Clean()
+    {
+        try
+        {
+            long remaining = await Task.Run(() => SkinBrowserImageCache.Trim(SkinBrowserImageCache.Root, 0));
+            if (!IsDisposed) status.Text = $"图片磁盘缓存已清理，剩余 {remaining / 1048576d:0.0} MB。内存图片在关闭窗口时释放。";
         }
+        catch (Exception) { if (!IsDisposed) status.Text = "清理失败，请检查图片缓存目录权限。"; }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !closing.IsCancellationRequested)
+        {
+            closing.Cancel();
+            watch.Dispose();
+            closing.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

@@ -17,7 +17,7 @@ namespace League.Controls
             MainTabControl.ControlRemoved += OnTabPageRemoved;
         }
 
-        private void OnTabPageRemoved(object sender, ControlEventArgs e)
+        private void OnTabPageRemoved(object? sender, ControlEventArgs e)
         {
             if (e.Control is TabPage tabPage && _tabPageContents.TryGetValue(tabPage, out var content))
             {
@@ -212,10 +212,10 @@ namespace League.Controls
 
             // 绑定事件...
             tabContent.LoadDataRequested += async (p, beg, end, q) =>
-                await ((FormMain)this.ParentForm).LoadFullMatchDataAsync(p, beg, end, q);
+                ParentForm is FormMain form ? await form.LoadFullMatchDataAsync(p, beg, end, q) : null;
 
             tabContent.ParsePanelRequested += async (match, puuidParam, index) =>
-                await ((FormMain)this.ParentForm).ParseGameToPanelAsync(match, summonerId, gameName, tagLine, index);
+                ParentForm is FormMain form ? await form.ParseGameToPanelAsync(match, string.IsNullOrWhiteSpace(puuidParam) ? summonerId : puuidParam, gameName, tagLine, index) : null;
 
             string fullName = $"{gameName}#{tagLine}";
             _ = tabContent.InitiaRank(fullName, profileIconId, summonerLevel, privacy, rankedStats);

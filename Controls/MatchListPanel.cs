@@ -6,11 +6,11 @@ namespace League.Controls
 {
     public class MatchListPanel : Panel, IDisposable
     {
-        private ToolTip _tooltip = new ToolTip();
+        private ToolTip? _tooltip;
 
-        private string _lastTooltip = "";
+        private string? _lastTooltip = "";
 
-        private MatchInfo _matchInfo;
+        private MatchInfo? _matchInfo;
 
         private Rectangle _detailsRect;
 
@@ -21,7 +21,8 @@ namespace League.Controls
         // 存储图片引用的列表
         private List<Image> _matchImages = new List<Image>();
 
-        public MatchInfo MatchInfo
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public MatchInfo? MatchInfo
         {
             get
             {
@@ -34,18 +35,18 @@ namespace League.Controls
             }
         }
 
-        public event Action<MatchInfo> DetailsClicked;
+        public event Action<MatchInfo>? DetailsClicked;
 
-        public event Action<MatchInfo> ReplayClicked;
+        public event Action<MatchInfo>? ReplayClicked;
 
-        public event Action<string> PlayerIconClicked;
+        public event Action<string>? PlayerIconClicked;
 
         public MatchListPanel(MatchInfo match)
         {
             _matchInfo = match;
             SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, value: true);
             BorderStyle = BorderStyle.None;
-            BackColor = Color.FloralWhite;
+            BackColor = ThemeDrawing.Background(true);
             DoubleBuffered = true;
             Size = new Size(950, 90);
             _tooltip = new ToolTip
@@ -195,292 +196,95 @@ namespace League.Controls
         {
         }
 
+        private readonly List<(Rectangle Area, string Text)> _hover = [];
+        private readonly List<Tuple<Rectangle, PlayerInfo>> _players = [];
+        private IEnumerable<Tuple<Rectangle, PlayerInfo>> GetPlayerIconRegions() => _players;
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            if (MatchInfo == null)
+            var m = MatchInfo;
+            if (m == null || Width < 80) return;
+            var p = new MatchStyle(this);
+            var g = e.Graphics;
+            _hover.Clear();
+            _players.Clear();
+            g.Clear(p.Canvas);
+            float scale = Math.Min(Width / 950f, Height / 90f);
+            int U(int n) => (int)Math.Round(n * scale);
+            int offset = (Width - U(950))/2;
+            Rectangle R(int x,int y,int w,int h) => new(offset + U(x), U(y), U(w), U(h));
+            Color result = m.ResultColor == Color.Green ? p.Win : p.Loss;
+            ThemeDrawing.Box(g, ClientRectangle, p.Card, U(5), p.Edge);
+            ThemeDrawing.Box(g, new(0,U(10),U(4),U(70)), result, U(2));
+            void Label(string value, int x, int y, int w, Color color, int size = 12, bool bold = false)
+                => MatchStyle.Text(g,value,R(x,y,w,21),color,size*scale,bold);
+            void Slot(Rectangle rect, Image? image, string? tooltip, bool mark = false)
             {
-                return;
+                ThemeDrawing.Box(g, rect, p.Canvas, U(3), mark ? p.Gold : p.Edge);
+                if (image != null && image.Width > 1)
+                    g.DrawImage(image, Rectangle.Inflate(rect, -Math.Max(1,U(2)), -Math.Max(1,U(2))));
+                if (!string.IsNullOrWhiteSpace(tooltip)) _hover.Add((rect,tooltip.Trim()));
             }
-            Graphics g = e.Graphics;
-            using (SolidBrush backgroundBrush = new SolidBrush(BackColor))
+            Label(m.ResultText,17,10,58,result,15,true);
+            Label(m.DurationText,17,35,60,p.Ink);
+            Label($"#{m.Index:00}",17,58,55,p.Hint,11);
+            Slot(R(77,15,60,60),m.HeroIcon,m.ChampionName,true);
+            Label(m.Mode,148,8,148,p.Heading,13,true);
+            Label($"{m.Kills}  /  {m.Deaths}  /  {m.Assists}",148,33,145,p.Ink,15,true);
+            Label(m.GameTime,148,59,150,p.Hint,11);
+            bool arena = m.Mode.Contains("海克斯") || m.QueueId == "q_2400";
+            for (int i = 0; i < 2; i++)
+                Slot(R(305,12+i*34,32,32),m.SummonerSpells?.ElementAtOrDefault(i),
+                    m.SpellNames?.ElementAtOrDefault(i) + "\n" + StripHtmlTags(m.SpellDescriptions?.ElementAtOrDefault(i) ?? ""));
+            for (int i = 0; i < 6; i++)
             {
-                g.FillRectangle(backgroundBrush, ClientRectangle);
+                var item = m.Items?.ElementAtOrDefault(i);
+                Slot(R(349+i*33,12,31,31),item?.Icon,item?.Name + "\n" + StripHtmlTags(item?.Description ?? ""));
+                var rune = arena ? m.Augments?.ElementAtOrDefault(i) : i < 4 ?
+                    m.PrimaryRunes?.ElementAtOrDefault(i) : m.SecondaryRunes?.ElementAtOrDefault(i-4);
+                var title = string.IsNullOrEmpty(rune?.name) ? rune?.Name : rune.name;
+                string? desc = string.IsNullOrEmpty(rune?.longDesc) ? rune?.Description : rune.longDesc;
+                Slot(R(349+i*33,47,31,31),rune?.Icon,title + "\n" + StripHtmlTags(desc ?? ""),i == 0 && rune != null);
             }
-            Font indexFont = new Font("微软雅黑", 8f);
-            string indexText = MatchInfo.Index.ToString();
-            SizeF textSize = g.MeasureString(indexText, indexFont);
-            int borderPadding = 2;
-            Rectangle borderRect = new Rectangle(0, Height - (int)textSize.Height - borderPadding - 2, (int)textSize.Width + borderPadding * 2, (int)textSize.Height + borderPadding * 2);
-            using (SolidBrush bgBrush = new SolidBrush(Color.White))
+            string[] labels = ["伤害","经济","参团"];
+            string[] metrics = [m.DamageText,m.GoldText,m.KPPercentage];
+            for(int i=0;i<3;i++)
             {
-                g.FillRectangle(bgBrush, borderRect);
+                Label(labels[i],560,11+i*23,31,p.Hint);
+                Label(metrics[i],594,11+i*23,78,i==1 ? p.Gold : p.Ink,12,true);
             }
-            using (Pen borderPen = new Pen(Color.Purple, 1f))
+            for(int i=0;i<2;i++)
             {
-                g.DrawRectangle(borderPen, borderRect);
-            }
-            using (SolidBrush indexBrush = new SolidBrush(Color.Blue))
-            {
-                g.DrawString(indexText, indexFont, indexBrush, borderRect.X + borderPadding, borderRect.Y + borderPadding);
-            }
-            Font primaryFont = new Font("微软雅黑", 9f);
-            Font boldFont = new Font("微软雅黑", 11f, FontStyle.Bold);
-            int headerY = 14;
-            int iconX = 70;
-            using (SolidBrush resultBrush = new SolidBrush(MatchInfo.ResultColor))
-            {
-                g.DrawString(MatchInfo.ResultText, boldFont, resultBrush, new RectangleF(10f, headerY, 90f, boldFont.Height));
-            }
-            int durationY = headerY + boldFont.Height + 10;
-            g.DrawString(MatchInfo.DurationText, primaryFont, Brushes.DimGray, 10f, durationY);
-            g.DrawString(MatchInfo.GameTime, primaryFont, Brushes.DimGray, 140f, durationY);
-            if (MatchInfo.HeroIcon != null)
-            {
-                g.DrawImage(MatchInfo.HeroIcon, iconX, 10, 64, 64);
-            }
-            int modeX = iconX + 64 + 10;
-            g.DrawString(MatchInfo.Mode, primaryFont, Brushes.DarkSlateBlue, new RectangleF(modeX, headerY + 5, 120f, 20f));
-            int spellY = headerY - 6;
-            if (MatchInfo.SummonerSpells != null)
-            {
-                for (int i = 0; i < Math.Min(2, MatchInfo.SummonerSpells.Length); i++)
+                var team = i==0 ? m.RedTeam : m.BlueTeam;
+                if(team==null) continue;
+                for(int j=0;j<Math.Min(5,team.Count);j++)
                 {
-                    if (MatchInfo.SummonerSpells[i] != null)
-                    {
-                        g.DrawImage(MatchInfo.SummonerSpells[i], 395 + i * 34, spellY, 30, 30);
-                    }
+                    var player=team[j];
+                    var rect=R(679+j*32,12+i*35,30,30);
+                    Slot(rect,player.Avatar,player.FullName,player.IsSelf);
+                    _players.Add(Tuple.Create(rect,player));
                 }
             }
-            string kdaText = $"{MatchInfo.Kills} / {MatchInfo.Deaths} / {MatchInfo.Assists}";
-            g.DrawString(kdaText, primaryFont, Brushes.DarkSlateGray, 280f, headerY - 2);
-            int runeY = headerY + 30 - 34;
-            
-
-            //新增海克斯符文判断
-            // 判断是否为海克斯大乱斗模式
-            bool isHextechArena = MatchInfo.Mode?.Contains("海克斯") == true ||
-                                 MatchInfo.QueueId == "q_2400";
-
-            if (isHextechArena && MatchInfo.Augments != null && MatchInfo.Augments.Length > 0)
-            {
-                // 显示海克斯符文
-                for (int j = 0; j < 6; j++)
-                {
-                    int x = 470 + j * 34;
-                    Rectangle rect = new Rectangle(x, runeY, 30, 30);
-
-                    // 绘制深色背景
-                    using (SolidBrush bgBrush = new SolidBrush(Color.FromArgb(40, 40, 40))) // 深灰色背景
-                    {
-                        g.FillRectangle(bgBrush, rect);
-                    }
-
-                    using (Pen pen = new Pen(Color.Purple, 1f)) // 紫色边框表示海克斯符文
-                    {
-                        g.DrawRectangle(pen, rect);
-                    }
-                    using (SolidBrush bgBrush2 = new SolidBrush(Color.Black))
-                    {
-                        g.FillRectangle(bgBrush2, rect);
-                    }
-
-                    Image runeImage = null;
-                    if (j < MatchInfo.Augments.Length)
-                    {
-                        RuneInfo augment = MatchInfo.Augments[j];
-                        if (augment != null && augment.Icon != null)
-                        {
-                            runeImage = augment.Icon;
-                        }
-                    }
-
-                    if (runeImage != null)
-                    {
-                        g.DrawImage(runeImage, rect);
-                    }
-                }
-
-            }
-            else
-            {
-                // 显示普通符文（原有逻辑）
-                for (int j = 0; j < 6; j++)
-                {
-                    int x = 470 + j * 34;
-                    Rectangle rect = new Rectangle(x, runeY, 30, 30);
-                    using (Pen pen = new Pen(Color.Gray))
-                    {
-                        g.DrawRectangle(pen, rect);
-                    }
-                    using (SolidBrush bgBrush2 = new SolidBrush(Color.Black))
-                    {
-                        g.FillRectangle(bgBrush2, rect);
-                    }
-
-                    Image runeImage = null;
-                    if (j < 4 && MatchInfo.PrimaryRunes != null && j < MatchInfo.PrimaryRunes.Length)
-                    {
-                        RuneInfo primaryRune = MatchInfo.PrimaryRunes[j];
-                        if (primaryRune != null && primaryRune.Icon != null)
-                        {
-                            runeImage = primaryRune.Icon;
-                        }
-                    }
-                    else if (j >= 4 && MatchInfo.SecondaryRunes != null && j - 4 < MatchInfo.SecondaryRunes.Length)
-                    {
-                        RuneInfo secondaryRune = MatchInfo.SecondaryRunes[j - 4];
-                        if (secondaryRune != null && secondaryRune.Icon != null)
-                        {
-                            runeImage = secondaryRune.Icon;
-                        }
-                    }
-
-                    if (runeImage == null)
-                    {
-                        continue;
-                    }
-                    g.DrawImage(runeImage, rect);
-                    if (j == 0 && MatchInfo.PrimaryRunes != null && MatchInfo.PrimaryRunes.Length != 0)
-                    {
-                        using Pen pen2 = new Pen(Color.Goldenrod, 2f);
-                        g.DrawRectangle(pen2, rect);
-                    }
-                }
-            }
-            //结束----
-
-            Font linkFont = new Font("微软雅黑", 9f, FontStyle.Underline);
-            string detailsText = "查看详情数据";
-            //string replayText = MatchInfo.IsReplayDownloaded ? "播放回放" : "下载回放";
-            //int detailsX = 570;
-            //int replayX = detailsX - 80;
-            //int linkY = runeY + 30 + 8;
-            //using (SolidBrush linkBrush = new SolidBrush(Color.DodgerBlue))
-            //{
-            //    g.DrawString(replayText, linkFont, linkBrush, replayX, linkY);
-            //    g.DrawString(detailsText, linkFont, linkBrush, detailsX, linkY);
-            //}
-
-            string replayText;
-            Color replayColor = Color.DodgerBlue;
-
-            if (MatchInfo.IsReplayExpired)
-            {
-                replayText = "回放已过期";
-                replayColor = Color.Gray;          // 灰色，表示不可点
-            }
-            else if (MatchInfo.IsReplayDownloaded)
-            {
-                replayText = "播放回放";
-            }
-            else
-            {
-                replayText = "下载回放";
-            }
-
-            int detailsX = 570;
-            int replayX = detailsX - 80;
-            int linkY = runeY + 30 + 8;
-
-            using (SolidBrush replayBrush = new SolidBrush(replayColor))
-            using (SolidBrush detailsBrush = new SolidBrush(Color.DodgerBlue))
-            {
-                g.DrawString(replayText, linkFont, replayBrush, replayX, linkY);
-                g.DrawString(detailsText, linkFont, detailsBrush, detailsX, linkY);
-            }
-
-            SizeF detailsSize = g.MeasureString(detailsText, linkFont);
-            SizeF replaySize = g.MeasureString(replayText, linkFont);
-            _detailsRect = new Rectangle(detailsX, linkY, (int)detailsSize.Width, (int)detailsSize.Height);
-            _replayRect = new Rectangle(replayX, linkY, (int)replaySize.Width, (int)replaySize.Height);
-            int itemsY = headerY + 30;
-            if (MatchInfo.Items != null)
-            {
-                for (int k = 0; k < Math.Min(6, MatchInfo.Items.Length); k++)
-                {
-                    Item item = MatchInfo.Items[k];
-                    if (item != null && item.Icon != null)
-                    {
-                        g.DrawImage(item.Icon, 260 + k * 34, itemsY + 5, 30, 30);
-                    }
-                }
-            }
-            int statsX = Width + 190 - 10 - 450;
-            g.DrawString("伤害：" + MatchInfo.DamageText, primaryFont, Brushes.OrangeRed, statsX, headerY);
-            g.DrawString("经济：" + MatchInfo.GoldText, primaryFont, Brushes.Goldenrod, statsX, headerY + 20);
-            g.DrawString("参团：" + MatchInfo.KPPercentage, primaryFont, Brushes.DodgerBlue, statsX, headerY + 40);
-            DrawTeamMembers(g, statsX + 100, headerY - 2);
-            using Pen borderPen2 = new Pen(MatchInfo.ResultColor, 1f);
-            g.DrawRectangle(borderPen2, 0, 0, Width - 1, Height - 1);
-        }
-
-        private void DrawTeamMembers(Graphics g, int startX, int baseY)
-        {
-            if (MatchInfo?.RedTeam != null && MatchInfo?.BlueTeam != null)
-            {
-                for (int i = 0; i < Math.Min(5, MatchInfo.RedTeam.Count); i++)
-                {
-                    int x = startX + i * 32;
-                    DrawPlayerIcon(g, MatchInfo.RedTeam[i], x, baseY - 4, 30);
-                }
-                int blueY = baseY + 30 + 8 + 4;
-                for (int j = 0; j < Math.Min(5, MatchInfo.BlueTeam.Count); j++)
-                {
-                    int x2 = startX + j * 32;
-                    DrawPlayerIcon(g, MatchInfo.BlueTeam[j], x2, blueY, 30);
-                }
-            }
-        }
-
-        private void DrawPlayerIcon(Graphics g, PlayerInfo player, int x, int y, int size)
-        {
-            if (player?.Avatar == null)
-            {
-                return;
-            }
-            g.DrawImage(player.Avatar, x, y, size, size);
-            if (!player.IsSelf)
-            {
-                return;
-            }
-            using Pen pen = new Pen(Color.Lime, 3f);
-            g.DrawRectangle(pen, x, y, size, size);
-        }
-
-        private IEnumerable<Tuple<Rectangle, PlayerInfo>> GetPlayerIconRegions()
-        {
-            if (MatchInfo == null)
-            {
-                yield break;
-            }
-            int statsX = Width - 10 - 250;
-            int teamStartX = statsX + 100;
-            int baseY = 10;
-            if (MatchInfo.RedTeam != null)
-            {
-                for (int i = 0; i < MatchInfo.RedTeam.Count; i++)
-                {
-                    yield return Tuple.Create(new Rectangle(teamStartX + i * 32, baseY - 4, 30, 30), MatchInfo.RedTeam[i]);
-                }
-            }
-            int blueY = baseY + 30 + 8 - 6;
-            if (MatchInfo.BlueTeam != null)
-            {
-                for (int j = 0; j < MatchInfo.BlueTeam.Count; j++)
-                {
-                    yield return Tuple.Create(new Rectangle(teamStartX + j * 32, blueY, 30, 30), MatchInfo.BlueTeam[j]);
-                }
-            }
+            _detailsRect=R(850,12,84,30);
+            _replayRect=R(850,47,84,30);
+            ThemeDrawing.Box(g,_detailsRect,p.Night ? Color.FromArgb(135,95,42) : p.Gold,U(4));
+            ThemeDrawing.Box(g,_replayRect,p.Canvas,U(4),p.Edge);
+            MatchStyle.Text(g,"对局详情",_detailsRect,Color.White,12*scale,true,TextFormatFlags.HorizontalCenter);
+            var replay=m.IsReplayExpired ? "回放已过期" : m.IsReplayDownloaded ? "播放回放" : "下载回放";
+            MatchStyle.Text(g,replay,_replayRect,m.IsReplayExpired ? p.Hint : p.Gold,12*scale,false,TextFormatFlags.HorizontalCenter);
+            _hover.Add((_detailsRect,"查看比赛详细数据"));
+            _hover.Add((_replayRect,replay));
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
+            if (MatchInfo == null) return;
             if (_replayRect.Contains(e.Location))
             {
                 // 已过期则不再响应点击
-                if (MatchInfo?.IsReplayExpired == true)
+                if (MatchInfo.IsReplayExpired)
                     return;
 
                 ReplayClicked?.Invoke(MatchInfo);
@@ -505,7 +309,7 @@ namespace League.Controls
                     {
                         if (tuple.Item2.IsSelf)
                         {
-                            new ToolTip().Show("这是当前玩家", this, e.Location, 1500);
+                            _tooltip?.Show("这是当前玩家", this, e.Location, 1500);
                         }
                         else
                         {
@@ -528,109 +332,17 @@ namespace League.Controls
             {
                 return;
             }
-            string tooltipText = null;
-            //if (_replayRect.Contains(e.Location))
-            //{
-            //    tooltipText = "查看本场比赛的回放";
-            //}
-            if (_replayRect.Contains(e.Location))
-            {
-                if (MatchInfo?.IsReplayExpired == true)
-                    tooltipText = "该场回放已因版本更新失效，无法下载观看";
-                else
-                    tooltipText = MatchInfo.IsReplayDownloaded ? "播放本场比赛回放" : "下载并观看本场比赛回放";
-            }
-            else if (_detailsRect.Contains(e.Location))
-            {
-                tooltipText = "查看本场比赛的详细数据";
-            }
-            if (new Rectangle(70, 10, 64, 64).Contains(e.Location) && tooltipText == null)
-            {
-                tooltipText = MatchInfo.ChampionName;
-            }
-            int spellY = 8;
-            for (int i = 0; i < 2; i++)
-            {
-                if (new Rectangle(395 + i * 34, spellY, 30, 30).Contains(e.Location) && tooltipText == null)
-                {
-                    if (MatchInfo.SpellNames != null && MatchInfo.SpellDescriptions != null && i < MatchInfo.SpellNames.Length && i < MatchInfo.SpellDescriptions.Length)
-                    {
-                        tooltipText = MatchInfo.SpellNames[i] + "\n" + StripHtmlTags(MatchInfo.SpellDescriptions[i]);
-                    }
-                    break;
-                }
-            }
-            int itemY = 44;
-            if (MatchInfo.Items != null)
-            {
-                for (int j = 0; j < Math.Min(6, MatchInfo.Items.Length); j++)
-                {
-                    if (new Rectangle(260 + j * 34, itemY, 30, 30).Contains(e.Location) && tooltipText == null)
-                    {
-                        Item item = MatchInfo.Items[j];
-                        if (item != null)
-                        {
-                            tooltipText = item.Name + "\n" + StripHtmlTags(item.Description);
-                        }
-                        break;
-                    }
-                }
-            }
-            int runeY = 10;
-
-            //根据不同的符文判断显示提示描述
-            bool isHextechArena = MatchInfo.Mode?.Contains("海克斯") == true ||
-                         MatchInfo.QueueId == "q_2400";
-            for (int k = 0; k < 6; k++)
-            {
-                int x = 470 + k * 34;
-                if (new Rectangle(x, runeY, 30, 30).Contains(e.Location) && tooltipText == null)
-                {
-                    RuneInfo rune = null;
-
-                    if (isHextechArena && MatchInfo.Augments != null && k < MatchInfo.Augments.Length)
-                    {
-                        // 海克斯符文提示
-                        rune = MatchInfo.Augments[k];
-                    }
-                    else
-                    {
-                        // 普通符文提示
-                        if (k < 4 && MatchInfo.PrimaryRunes != null && k < MatchInfo.PrimaryRunes.Length)
-                        {
-                            rune = MatchInfo.PrimaryRunes[k];
-                        }
-                        else if (k >= 4 && MatchInfo.SecondaryRunes != null && k - 4 < MatchInfo.SecondaryRunes.Length)
-                        {
-                            rune = MatchInfo.SecondaryRunes[k - 4];
-                        }
-                    }
-
-                    if (rune != null)
-                    {
-                        tooltipText = rune.name + "\n" + StripHtmlTags(rune.longDesc ?? rune.Description ?? "");
-                    }
-                    break;
-                }
-            }
-
-
-            foreach (Tuple<Rectangle, PlayerInfo> tuple in GetPlayerIconRegions())
-            {
-                if (tuple.Item1.Contains(e.Location) && tuple.Item2 != null && tooltipText == null)
-                {
-                    tooltipText = tuple.Item2.FullName;
-                    break;
-                }
-            }
+            string? tooltipText = _hover.Find(r => r.Area.Contains(e.Location)).Text;
+            Cursor = _detailsRect.Contains(e.Location) || (_replayRect.Contains(e.Location) && !MatchInfo.IsReplayExpired)
+                || _players.Any(r => r.Item1.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
             if (tooltipText != null && tooltipText != _lastTooltip)
             {
-                _tooltip.SetToolTip(this, tooltipText);
+                _tooltip?.SetToolTip(this, tooltipText);
                 _lastTooltip = tooltipText;
             }
             else if (tooltipText == null)
             {
-                _tooltip.SetToolTip(this, null);
+                _tooltip?.SetToolTip(this, null);
                 _lastTooltip = null;
             }
         }

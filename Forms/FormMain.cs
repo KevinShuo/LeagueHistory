@@ -1,4 +1,5 @@
 ﻿using League.Caching;
+using MessageBox = League.Controls.Notice;
 using League.ChatTranslate.Services;
 using League.ChatTranslate.UI;
 using League.Clients;
@@ -42,7 +43,7 @@ namespace League
         private Poller _tab1Poller = new Poller();
         public JArray? _cachedMyTeam;
         public JArray? _cachedEnemyTeam;
-        private LeagueConfig? _appConfig;
+        private LeagueConfig _appConfig = new();
         public LeagueConfig GetAppConfig() => _appConfig;
 
         // UI控件引用
@@ -132,293 +133,299 @@ namespace League
         }
 
         #region 窗体事件
-        private async void FormMain_Load(object sender, EventArgs e)
+        private void FormMain_Load(object? sender, EventArgs e)
         {
             try
             {
-                // 检查更新（不等待，避免阻塞UI）
-                _ = _configUpdateManager.CheckForUpdates();
-
-                // 加载图片
-                var img1 = Image.FromFile(AppDomain.CurrentDomain.BaseDirectory + @"\Assets\Defaults\01.png");
-                var img2 = Image.FromFile(AppDomain.CurrentDomain.BaseDirectory + @"\Assets\Defaults\02.png");
-                var img3 = Image.FromFile(AppDomain.CurrentDomain.BaseDirectory + @"\Assets\Defaults\03.png");
-
-                imageTabControl1.TabPages[0].Tag = img1;
-                imageTabControl1.TabPages[1].Tag = img2;
-                imageTabControl1.TabPages[2].Tag = img3;
-
-                // 绑定事件
-                imageTabControl1.MouseMove += (s, ev) =>
-                    _uiManager!.HandleImageTabControlMouseMove(s, ev);
-
-                // 读取配置
-                _appConfig = _configUpdateManager!.LoadConfig();
-
-                // 根据配置恢复复选框
-                checkBoxFilterMode.Checked = _appConfig.FilterByGameMode;   //是否在卡片中过滤模式
-
-                // 恢复卡片战绩要查询的场数
-                int count = _appConfig.CardMatchHistoryCount;
-                cboCardMatchCount.SelectedIndex = count switch
-                {
-                    10 => 0,    // 第 0 项 = 10
-                    30 => 2,    // 第 2 项 = 30（注释写成「第2项」容易误会）
-                    50 => 3,
-                    _ => 1      // 实际是 index==1 → 20，不是「第4项」
-                };
-
-                _matchQueryProcessor?.SetFilterMode(_appConfig.FilterByGameMode);
-                _matchQueryProcessor?.SetMatchHistoryCount(_appConfig.CardMatchHistoryCount);
-
-                chkNormal.Checked = _appConfig.EnablePreliminaryInNormal;   // 匹配
-                chkRanked.Checked = _appConfig.EnablePreliminaryInRanked;   // 排位
-                chkAram.Checked = _appConfig.EnablePreliminaryInAram;       // 大乱斗
-                chkNexus.Checked = _appConfig.EnablePreliminaryInNexusBlitz;    // 海克斯乱斗
-                chkAutoAccept.Checked = _appConfig.EnableAutoAcceptQueue;   // 自动接受对局
-                chkUrf.Checked = _appConfig.EnablePreliminaryInUrf;             // 无限乱斗（900）
-                chkPickUrf.Checked = _appConfig.EnablePreliminaryInPickUrf;     // 无限火力（1900）
-                chkClassic.Checked = _appConfig.EnablePreliminaryInClassic; // 经典模式（4310/4320）
-                chkBot.Checked = _appConfig.EnablePreliminaryInBot;
-
-                // 恢复自动接受对局延时配置
-                cboAutoAcceptDelay.SelectedIndex = _appConfig.AutoAcceptDelaySeconds switch
-                {
-                    5 => 1,     // 配置是5秒 → 选中第1项
-                    10 => 2,    // 配置是10秒 → 选中第2项
-                    _ => 0      // 0秒 或 其他值 → 默认选中第0项（立即）
-                };
-                chkHideSelf.Checked = _appConfig.HideSelfWhenSending;   //发送战绩时是否隐藏自己
-                chkUseChampionName.Checked = _appConfig.UseChampionNameWhenSending; //发送战绩时是否使用英雄名称
-                chkSkipHonor.Checked = _appConfig.EnableSkipHonor;  //自动跳过点赞界面
-                chkSkipEndOfGameStats.Checked = _appConfig.EnableSkipEndOfGameStats;    //自动跳过结算统计界面
-                chkReturnToLobbyAfterGame.Checked = _appConfig.EnableReturnToLobbyAfterGame; //游戏结束后返回模式房间
-                chkAutoSkinSelect.Checked = _appConfig.EnableAutoSkinSelect;    // 是否自动配置皮肤
-
-                // 消息发送恢复快捷键显示
-                if (txtHotkeyChampSelect != null && txtHotkeyMyTeam != null && txtHotkeyFullTeam != null)
-                {
-                    txtHotkeyChampSelect.ReadOnly = true;
-                    txtHotkeyMyTeam.ReadOnly = true;
-                    txtHotkeyFullTeam.ReadOnly = true;
-
-                    txtHotkeyChampSelect.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChampSelect)
-                        ? "Ctrl+F7" : _appConfig.HotkeyChampSelect;
-                    txtHotkeyMyTeam.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyMyTeam)
-                        ? "F9" : _appConfig.HotkeyMyTeam;
-                    txtHotkeyFullTeam.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyFullTeam)
-                        ? "F11" : _appConfig.HotkeyFullTeam;
-
-                    // 避免重复绑定：若你可能多次进这段，可先 -= 再 +=
-                    txtHotkeyChampSelect.KeyDown -= HotkeyTextBox_KeyDown;
-                    txtHotkeyMyTeam.KeyDown -= HotkeyTextBox_KeyDown;
-                    txtHotkeyFullTeam.KeyDown -= HotkeyTextBox_KeyDown;
-
-                    txtHotkeyChampSelect.KeyDown += HotkeyTextBox_KeyDown;
-                    txtHotkeyMyTeam.KeyDown += HotkeyTextBox_KeyDown;
-                    txtHotkeyFullTeam.KeyDown += HotkeyTextBox_KeyDown;
-                }
-
-                // 把配置应用到钩子（必须在 _appConfig 已 Load、_hotkeyManager 已创建之后）
-                _hotkeyManager?.ApplyConfig(_appConfig);
-
-                // ========== 聊天翻译 Tab 恢复 ==========
-                if (chkChatTranslateEnable != null)
-                {
-                    chkChatTranslateEnable.Checked = _appConfig.EnableChatTranslate;
-                    chkChatTranslateEnable.CheckedChanged -= ChkChatTranslateEnable_CheckedChanged;
-                    chkChatTranslateEnable.CheckedChanged += ChkChatTranslateEnable_CheckedChanged;
-                }
-
-                if (cboChatProvider != null && cboChatProvider.Items.Count > 0)
-                {
-                    cboChatProvider.SelectedIndex = Math.Clamp(_appConfig.ChatProvider, 0, cboChatProvider.Items.Count - 1);
-                    cboChatProvider.SelectedIndexChanged -= CboChatProvider_SelectedIndexChanged;
-                    cboChatProvider.SelectedIndexChanged += CboChatProvider_SelectedIndexChanged;
-                }
-
-                if (txtDeepSeekToken != null)
-                    txtDeepSeekToken.Text = _appConfig.DeepSeekWebToken ?? "";
-                if (txtDeepSeekCookie != null)
-                    txtDeepSeekCookie.Text = _appConfig.DeepSeekWebCookie ?? "";
-                if (txtDeepSeekApiKey != null)
-                    txtDeepSeekApiKey.Text = _appConfig.DeepSeekApiKey ?? "";
-
-                UpdateWebAuthStatus();
-
-                // Token / Cookie / ApiKey 失焦保存（先解绑防重复）
-                if (txtDeepSeekToken != null)
-                {
-                    txtDeepSeekToken.Leave -= TxtDeepSeekAuth_Leave;
-                    txtDeepSeekToken.Leave += TxtDeepSeekAuth_Leave;
-                }
-                if (txtDeepSeekCookie != null)
-                {
-                    txtDeepSeekCookie.Leave -= TxtDeepSeekAuth_Leave;
-                    txtDeepSeekCookie.Leave += TxtDeepSeekAuth_Leave;
-                }
-                if (txtDeepSeekApiKey != null)
-                {
-                    txtDeepSeekApiKey.Leave -= TxtDeepSeekAuth_Leave;
-                    txtDeepSeekApiKey.Leave += TxtDeepSeekAuth_Leave;
-                }
-
-                if (chkChatOverlayClickThrough != null)
-                {
-                    chkChatOverlayClickThrough.Checked = _appConfig.ChatOverlayClickThrough;
-                    chkChatOverlayClickThrough.CheckedChanged -= ChkChatOverlayClickThrough_CheckedChanged;
-                    chkChatOverlayClickThrough.CheckedChanged += ChkChatOverlayClickThrough_CheckedChanged;
-                }
-
-                if (txtChatHotkeyShow != null)
-                {
-                    txtChatHotkeyShow.ReadOnly = true;
-                    txtChatHotkeyShow.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatShow) ? "F8" : _appConfig.HotkeyChatShow;
-                    txtChatHotkeyShow.KeyDown -= HotkeyTextBox_KeyDown;
-                    txtChatHotkeyShow.KeyDown += HotkeyTextBox_KeyDown;
-                }
-                if (txtChatHotkeyHide != null)
-                {
-                    txtChatHotkeyHide.ReadOnly = true;
-                    txtChatHotkeyHide.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatHide) ? "F10" : _appConfig.HotkeyChatHide;
-                    txtChatHotkeyHide.KeyDown -= HotkeyTextBox_KeyDown;
-                    txtChatHotkeyHide.KeyDown += HotkeyTextBox_KeyDown;
-                }
-
-                if (btnOpenDeepSeekLogin != null)
-                {
-                    btnOpenDeepSeekLogin.Click -= BtnOpenDeepSeekLogin_Click;
-                    btnOpenDeepSeekLogin.Click += BtnOpenDeepSeekLogin_Click;
-                }
-                if (btnClearWebAuth != null)
-                {
-                    btnClearWebAuth.Click -= BtnClearWebAuth_Click;
-                    btnClearWebAuth.Click += BtnClearWebAuth_Click;
-                }
-
-                // 快捷键的支持
-                if (chkChatAutoTranslate != null)
-                {
-                    chkChatAutoTranslate.Checked = _appConfig.ChatAutoTranslate;
-                    chkChatAutoTranslate.CheckedChanged -= ChkChatAutoTranslate_CheckedChanged;
-                    chkChatAutoTranslate.CheckedChanged += ChkChatAutoTranslate_CheckedChanged;
-                }
-                if (txtChatHotkeyCalibrate != null)
-                {
-                    txtChatHotkeyCalibrate.ReadOnly = true;
-                    txtChatHotkeyCalibrate.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatCalibrate)
-                        ? "Ctrl+F6" : _appConfig.HotkeyChatCalibrate;
-                    txtChatHotkeyCalibrate.KeyDown -= HotkeyTextBox_KeyDown;
-                    txtChatHotkeyCalibrate.KeyDown += HotkeyTextBox_KeyDown;
-                }
-                if (cboChatTargetLang != null && cboChatTargetLang.Items.Count > 0)
-                {
-                    cboChatTargetLang.SelectedIndex = Math.Clamp(_appConfig.ChatTargetLangIndex, 0, cboChatTargetLang.Items.Count - 1);
-                    cboChatTargetLang.SelectedIndexChanged -= CboChatTargetLang_SelectedIndexChanged;
-                    cboChatTargetLang.SelectedIndexChanged += CboChatTargetLang_SelectedIndexChanged;
-                }
-
-                // 提示词
-                if (txtChatOcrPrompt != null)
-                {
-                    txtChatOcrPrompt.Text = string.IsNullOrWhiteSpace(_appConfig.ChatOcrPrompt)
-                        ? DeepSeekWebRecognizer.DefaultOcrPrompt
-                        : _appConfig.ChatOcrPrompt;
-                    txtChatOcrPrompt.Leave -= TxtChatPrompt_Leave;
-                    txtChatOcrPrompt.Leave += TxtChatPrompt_Leave;
-                }
-                if (txtChatTranslatePrompt != null)
-                {
-                    txtChatTranslatePrompt.Text = string.IsNullOrWhiteSpace(_appConfig.ChatTranslatePrompt)
-                        ? DeepSeekWebRecognizer.DefaultTranslatePrompt
-                        : _appConfig.ChatTranslatePrompt;
-                    txtChatTranslatePrompt.Leave -= TxtChatPrompt_Leave;
-                    txtChatTranslatePrompt.Leave += TxtChatPrompt_Leave;
-                }
-                if (btnResetChatPrompts != null)
-                {
-                    btnResetChatPrompts.Click -= BtnResetChatPrompts_Click;
-                    btnResetChatPrompts.Click += BtnResetChatPrompts_Click;
-                }
-
-                ApplyChatTranslateEnabledUi();
-                // ========== 聊天翻译 Tab 恢复 ==========
-
-                //===========绑定两个按钮=================start
-                if (btnCalibrateRegion != null)
-                {
-                    btnCalibrateRegion.Click -= BtnCalibrateRegion_Click;
-                    btnCalibrateRegion.Click += BtnCalibrateRegion_Click;
-                }
-                if (btnTestRecognize != null)
-                {
-                    btnTestRecognize.Click -= BtnTestRecognize_Click;
-                    btnTestRecognize.Click += BtnTestRecognize_Click;
-                }
-
-                // 区域标签刷新一次
-                UpdateChatRegionLabel();
-
-                // 打开截图目录
-                if (lnkChatOcrFolder != null)
-                {
-                    lnkChatOcrFolder.LinkClicked -= LnkChatOcrFolder_LinkClicked;
-                    lnkChatOcrFolder.LinkClicked += LnkChatOcrFolder_LinkClicked;
-                }
-                //===========绑定两个按钮=================end
-
-                // 根据配置文件恢复消息发送信息 ===
-                if (rbModeMatch != null && rbModeCustom != null && txtCustomContent != null)
-                {
-                    // 1. 恢复文本框里的内容
-                    txtCustomContent.Text = _appConfig.CustomSendContent ?? string.Empty;
-
-                    // 2. 依据配置勾选对应的单选框
-                    if (_appConfig.SendMode == 2)
-                    {
-                        rbModeCustom.Checked = true;
-                        txtCustomContent.Visible = true; // 显示文本框
-                    }
-                    else
-                    {
-                        rbModeMatch.Checked = true;
-                        txtCustomContent.Visible = false; // 隐藏文本框
-                    }
-
-                    // 3. 恢复后再绑定事件，防止初始化触发不必要的自动保存
-                    rbModeMatch.CheckedChanged += SendMode_CheckedChanged;
-                    rbModeCustom.CheckedChanged += SendMode_CheckedChanged;
-
-                    // 绑定文本框失去焦点事件，用来自动保存文本
-                    txtCustomContent.Leave += TxtCustomContent_Leave;
-                }
-
-                // 绑定事件（建议统一一个事件处理）
-                chkNormal.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkRanked.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkAram.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkNexus.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkUrf.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkPickUrf.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkClassic.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkBot.CheckedChanged += ModeCheckBox_CheckedChanged;
-                chkAutoAccept.CheckedChanged += AutoAccept_CheckedChanged;
-                cboAutoAcceptDelay.SelectedIndexChanged += cboAutoAcceptDelay_SelectedIndexChanged;
-                chkHideSelf.CheckedChanged += HideSelf_CheckedChanged;
-                chkUseChampionName.CheckedChanged += UseChampionName_CheckedChanged;
-                chkSkipHonor.CheckedChanged += ChkSkipHonor_CheckedChanged;
-                chkSkipEndOfGameStats.CheckedChanged += ChkSkipEndOfGameStats_CheckedChanged;
-                chkReturnToLobbyAfterGame.CheckedChanged += ChkReturnToLobbyAfterGame_CheckedChanged;
-                cboCardMatchCount.SelectedIndexChanged += cboCardMatchCount_SelectedIndexChanged;
-                chkAutoSkinSelect.CheckedChanged += chkAutoSkinSelect_CheckedChanged;
-
-                // 启动轮询 LCU 检测
-                StartLcuConnectPolling();
+                InitializeWorkspace(_configUpdateManager!.LoadConfig());
+                WorkspaceReady = true;
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[全局初始化异常] {ex.Message}");
+                AppEvents.Failed("app.startup",ex);
+                if (Environment.GetEnvironmentVariable("LEAGUE_READY") == null)
+                    MessageBox.Show(this, $"启动失败，请按住 Shift 重新启动以进行本地诊断。\n{ex.GetType().Name}", "联盟视界");
+                Close();
             }
+        }
+
+        internal bool WorkspaceReady { get; private set; }
+        internal bool ConnectedForHealth => _uiManager?.LcuReady == true;
+        internal void ConnectWorkspace()
+        {
+            _ = _configUpdateManager!.CheckForUpdates();
+            StartLcuConnectPolling();
+        }
+
+        internal void InitializeWorkspace(LeagueConfig config, Insights.Archive? archive = null)
+        {
+            // 读取配置
+            _appConfig = config;
+            txtDeepSeekToken.UseSystemPasswordChar = txtDeepSeekCookie.UseSystemPasswordChar =
+                txtDeepSeekApiKey.UseSystemPasswordChar = true;
+            if (LeagueConfigManager.TakeNotice() is string notice)
+                MessageBox.Show(this, notice, "配置恢复");
+
+            // 根据配置恢复复选框
+            checkBoxFilterMode.Checked = _appConfig.FilterByGameMode;   //是否在卡片中过滤模式
+
+            // 恢复卡片战绩要查询的场数
+            int count = _appConfig.CardMatchHistoryCount;
+            cboCardMatchCount.SelectedIndex = count switch
+            {
+                10 => 0,    // 第 0 项 = 10
+                30 => 2,    // 第 2 项 = 30（注释写成「第2项」容易误会）
+                50 => 3,
+                _ => 1      // 实际是 index==1 → 20，不是「第4项」
+            };
+
+            _matchQueryProcessor?.SetFilterMode(_appConfig.FilterByGameMode);
+            _matchQueryProcessor?.SetMatchHistoryCount(_appConfig.CardMatchHistoryCount);
+
+            chkNormal.Checked = _appConfig.EnablePreliminaryInNormal;   // 匹配
+            chkRanked.Checked = _appConfig.EnablePreliminaryInRanked;   // 排位
+            chkAram.Checked = _appConfig.EnablePreliminaryInAram;       // 大乱斗
+            chkNexus.Checked = _appConfig.EnablePreliminaryInNexusBlitz;    // 海克斯乱斗
+            chkAutoAccept.Checked = _appConfig.EnableAutoAcceptQueue;   // 自动接受对局
+            chkUrf.Checked = _appConfig.EnablePreliminaryInUrf;             // 无限乱斗（900）
+            chkPickUrf.Checked = _appConfig.EnablePreliminaryInPickUrf;     // 无限火力（1900）
+            chkClassic.Checked = _appConfig.EnablePreliminaryInClassic; // 经典模式（4310/4320）
+            chkBot.Checked = _appConfig.EnablePreliminaryInBot;
+
+            // 恢复自动接受对局延时配置
+            cboAutoAcceptDelay.SelectedIndex = _appConfig.AutoAcceptDelaySeconds switch
+            {
+                5 => 1,     // 配置是5秒 → 选中第1项
+                10 => 2,    // 配置是10秒 → 选中第2项
+                _ => 0      // 0秒 或 其他值 → 默认选中第0项（立即）
+            };
+            chkHideSelf.Checked = _appConfig.HideSelfWhenSending;   //发送战绩时是否隐藏自己
+            chkUseChampionName.Checked = _appConfig.UseChampionNameWhenSending; //发送战绩时是否使用英雄名称
+            chkSkipHonor.Checked = _appConfig.EnableSkipHonor;  //自动跳过点赞界面
+            chkSkipEndOfGameStats.Checked = _appConfig.EnableSkipEndOfGameStats;    //自动跳过结算统计界面
+            chkReturnToLobbyAfterGame.Checked = _appConfig.EnableReturnToLobbyAfterGame; //游戏结束后返回模式房间
+            chkAutoSkinSelect.Checked = _appConfig.EnableAutoSkinSelect;    // 是否自动配置皮肤
+
+            // 消息发送恢复快捷键显示
+            if (txtHotkeyChampSelect != null && txtHotkeyMyTeam != null && txtHotkeyFullTeam != null)
+            {
+                txtHotkeyChampSelect.ReadOnly = true;
+                txtHotkeyMyTeam.ReadOnly = true;
+                txtHotkeyFullTeam.ReadOnly = true;
+
+                txtHotkeyChampSelect.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChampSelect)
+                    ? "Ctrl+F7" : _appConfig.HotkeyChampSelect;
+                txtHotkeyMyTeam.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyMyTeam)
+                    ? "F9" : _appConfig.HotkeyMyTeam;
+                txtHotkeyFullTeam.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyFullTeam)
+                    ? "F11" : _appConfig.HotkeyFullTeam;
+
+                // 避免重复绑定：若你可能多次进这段，可先 -= 再 +=
+                txtHotkeyChampSelect.KeyDown -= HotkeyTextBox_KeyDown;
+                txtHotkeyMyTeam.KeyDown -= HotkeyTextBox_KeyDown;
+                txtHotkeyFullTeam.KeyDown -= HotkeyTextBox_KeyDown;
+
+                txtHotkeyChampSelect.KeyDown += HotkeyTextBox_KeyDown;
+                txtHotkeyMyTeam.KeyDown += HotkeyTextBox_KeyDown;
+                txtHotkeyFullTeam.KeyDown += HotkeyTextBox_KeyDown;
+            }
+
+            // 把配置应用到钩子（必须在 _appConfig 已 Load、_hotkeyManager 已创建之后）
+            _hotkeyManager?.ApplyConfig(_appConfig);
+
+            // ========== 聊天翻译 Tab 恢复 ==========
+            if (chkChatTranslateEnable != null)
+            {
+                chkChatTranslateEnable.Checked = _appConfig.EnableChatTranslate;
+                chkChatTranslateEnable.CheckedChanged -= ChkChatTranslateEnable_CheckedChanged;
+                chkChatTranslateEnable.CheckedChanged += ChkChatTranslateEnable_CheckedChanged;
+            }
+
+            if (cboChatProvider != null && cboChatProvider.Items.Count > 0)
+            {
+                cboChatProvider.SelectedIndex = Math.Clamp(_appConfig.ChatProvider, 0, cboChatProvider.Items.Count - 1);
+                cboChatProvider.SelectedIndexChanged -= CboChatProvider_SelectedIndexChanged;
+                cboChatProvider.SelectedIndexChanged += CboChatProvider_SelectedIndexChanged;
+            }
+
+            if (txtDeepSeekToken != null)
+                txtDeepSeekToken.Text = _appConfig.DeepSeekWebToken ?? "";
+            if (txtDeepSeekCookie != null)
+                txtDeepSeekCookie.Text = _appConfig.DeepSeekWebCookie ?? "";
+            if (txtDeepSeekApiKey != null)
+                txtDeepSeekApiKey.Text = _appConfig.DeepSeekApiKey ?? "";
+
+            UpdateWebAuthStatus();
+
+            // Token / Cookie / ApiKey 失焦保存（先解绑防重复）
+            if (txtDeepSeekToken != null)
+            {
+                txtDeepSeekToken.Leave -= TxtDeepSeekAuth_Leave;
+                txtDeepSeekToken.Leave += TxtDeepSeekAuth_Leave;
+            }
+            if (txtDeepSeekCookie != null)
+            {
+                txtDeepSeekCookie.Leave -= TxtDeepSeekAuth_Leave;
+                txtDeepSeekCookie.Leave += TxtDeepSeekAuth_Leave;
+            }
+            if (txtDeepSeekApiKey != null)
+            {
+                txtDeepSeekApiKey.Leave -= TxtDeepSeekAuth_Leave;
+                txtDeepSeekApiKey.Leave += TxtDeepSeekAuth_Leave;
+            }
+
+            if (chkChatOverlayClickThrough != null)
+            {
+                chkChatOverlayClickThrough.Checked = _appConfig.ChatOverlayClickThrough;
+                chkChatOverlayClickThrough.CheckedChanged -= ChkChatOverlayClickThrough_CheckedChanged;
+                chkChatOverlayClickThrough.CheckedChanged += ChkChatOverlayClickThrough_CheckedChanged;
+            }
+
+            if (txtChatHotkeyShow != null)
+            {
+                txtChatHotkeyShow.ReadOnly = true;
+                txtChatHotkeyShow.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatShow) ? "F8" : _appConfig.HotkeyChatShow;
+                txtChatHotkeyShow.KeyDown -= HotkeyTextBox_KeyDown;
+                txtChatHotkeyShow.KeyDown += HotkeyTextBox_KeyDown;
+            }
+            if (txtChatHotkeyHide != null)
+            {
+                txtChatHotkeyHide.ReadOnly = true;
+                txtChatHotkeyHide.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatHide) ? "F10" : _appConfig.HotkeyChatHide;
+                txtChatHotkeyHide.KeyDown -= HotkeyTextBox_KeyDown;
+                txtChatHotkeyHide.KeyDown += HotkeyTextBox_KeyDown;
+            }
+
+            if (btnOpenDeepSeekLogin != null)
+            {
+                btnOpenDeepSeekLogin.Click -= BtnOpenDeepSeekLogin_Click;
+                btnOpenDeepSeekLogin.Click += BtnOpenDeepSeekLogin_Click;
+            }
+            if (btnClearWebAuth != null)
+            {
+                btnClearWebAuth.Click -= BtnClearWebAuth_Click;
+                btnClearWebAuth.Click += BtnClearWebAuth_Click;
+            }
+
+            // 快捷键的支持
+            if (chkChatAutoTranslate != null)
+            {
+                chkChatAutoTranslate.Checked = _appConfig.ChatAutoTranslate;
+                chkChatAutoTranslate.CheckedChanged -= ChkChatAutoTranslate_CheckedChanged;
+                chkChatAutoTranslate.CheckedChanged += ChkChatAutoTranslate_CheckedChanged;
+            }
+            if (txtChatHotkeyCalibrate != null)
+            {
+                txtChatHotkeyCalibrate.ReadOnly = true;
+                txtChatHotkeyCalibrate.Text = string.IsNullOrWhiteSpace(_appConfig.HotkeyChatCalibrate)
+                    ? "Ctrl+F6" : _appConfig.HotkeyChatCalibrate;
+                txtChatHotkeyCalibrate.KeyDown -= HotkeyTextBox_KeyDown;
+                txtChatHotkeyCalibrate.KeyDown += HotkeyTextBox_KeyDown;
+            }
+            if (cboChatTargetLang != null && cboChatTargetLang.Items.Count > 0)
+            {
+                cboChatTargetLang.SelectedIndex = Math.Clamp(_appConfig.ChatTargetLangIndex, 0, cboChatTargetLang.Items.Count - 1);
+                cboChatTargetLang.SelectedIndexChanged -= CboChatTargetLang_SelectedIndexChanged;
+                cboChatTargetLang.SelectedIndexChanged += CboChatTargetLang_SelectedIndexChanged;
+            }
+
+            // 提示词
+            if (txtChatOcrPrompt != null)
+            {
+                txtChatOcrPrompt.Text = string.IsNullOrWhiteSpace(_appConfig.ChatOcrPrompt)
+                    ? DeepSeekWebRecognizer.DefaultOcrPrompt
+                    : _appConfig.ChatOcrPrompt;
+                txtChatOcrPrompt.Leave -= TxtChatPrompt_Leave;
+                txtChatOcrPrompt.Leave += TxtChatPrompt_Leave;
+            }
+            if (txtChatTranslatePrompt != null)
+            {
+                txtChatTranslatePrompt.Text = string.IsNullOrWhiteSpace(_appConfig.ChatTranslatePrompt)
+                    ? DeepSeekWebRecognizer.DefaultTranslatePrompt
+                    : _appConfig.ChatTranslatePrompt;
+                txtChatTranslatePrompt.Leave -= TxtChatPrompt_Leave;
+                txtChatTranslatePrompt.Leave += TxtChatPrompt_Leave;
+            }
+            if (btnResetChatPrompts != null)
+            {
+                btnResetChatPrompts.Click -= BtnResetChatPrompts_Click;
+                btnResetChatPrompts.Click += BtnResetChatPrompts_Click;
+            }
+
+            ApplyChatTranslateEnabledUi();
+            // ========== 聊天翻译 Tab 恢复 ==========
+
+            //===========绑定两个按钮=================start
+            if (btnCalibrateRegion != null)
+            {
+                btnCalibrateRegion.Click -= BtnCalibrateRegion_Click;
+                btnCalibrateRegion.Click += BtnCalibrateRegion_Click;
+            }
+            if (btnTestRecognize != null)
+            {
+                btnTestRecognize.Click -= BtnTestRecognize_Click;
+                btnTestRecognize.Click += BtnTestRecognize_Click;
+            }
+
+            // 区域标签刷新一次
+            UpdateChatRegionLabel();
+
+            // 打开截图目录
+            if (lnkChatOcrFolder != null)
+            {
+                lnkChatOcrFolder.LinkClicked -= LnkChatOcrFolder_LinkClicked;
+                lnkChatOcrFolder.LinkClicked += LnkChatOcrFolder_LinkClicked;
+            }
+            //===========绑定两个按钮=================end
+
+            // 根据配置文件恢复消息发送信息 ===
+            if (rbModeMatch != null && rbModeCustom != null && txtCustomContent != null)
+            {
+                // 1. 恢复文本框里的内容
+                txtCustomContent.Text = _appConfig.CustomSendContent ?? string.Empty;
+
+                // 2. 依据配置勾选对应的单选框
+                if (_appConfig.SendMode == 2)
+                {
+                    rbModeCustom.Checked = true;
+                    txtCustomContent.Visible = true; // 显示文本框
+                }
+                else
+                {
+                    rbModeMatch.Checked = true;
+                    txtCustomContent.Visible = false; // 隐藏文本框
+                }
+
+                // 3. 恢复后再绑定事件，防止初始化触发不必要的自动保存
+                rbModeMatch.CheckedChanged += SendMode_CheckedChanged;
+                rbModeCustom.CheckedChanged += SendMode_CheckedChanged;
+
+                // 绑定文本框失去焦点事件，用来自动保存文本
+                txtCustomContent.Leave += TxtCustomContent_Leave;
+            }
+
+            // 绑定事件（建议统一一个事件处理）
+            chkNormal.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkRanked.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkAram.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkNexus.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkUrf.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkPickUrf.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkClassic.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkBot.CheckedChanged += ModeCheckBox_CheckedChanged;
+            chkAutoAccept.CheckedChanged += AutoAccept_CheckedChanged;
+            cboAutoAcceptDelay.SelectedIndexChanged += cboAutoAcceptDelay_SelectedIndexChanged;
+            chkHideSelf.CheckedChanged += HideSelf_CheckedChanged;
+            chkUseChampionName.CheckedChanged += UseChampionName_CheckedChanged;
+            chkSkipHonor.CheckedChanged += ChkSkipHonor_CheckedChanged;
+            chkSkipEndOfGameStats.CheckedChanged += ChkSkipEndOfGameStats_CheckedChanged;
+            chkReturnToLobbyAfterGame.CheckedChanged += ChkReturnToLobbyAfterGame_CheckedChanged;
+            cboCardMatchCount.SelectedIndexChanged += cboCardMatchCount_SelectedIndexChanged;
+            chkAutoSkinSelect.CheckedChanged += chkAutoSkinSelect_CheckedChanged;
+
+            InstallInsights(archive);
+            InstallAppearance();
+            BuildWorkspace();
         }
 
         #endregion
@@ -451,10 +458,12 @@ namespace League
                 LcuManager.Instance.Connected -= OnLcuConnected;
                 LcuManager.Instance.Disconnected -= OnLcuDisconnected;
                 LcuManager.Instance.Reconnecting -= OnLcuReconnecting;
+                LcuManager.Instance.SummonerChanged -= OnSummonerChanged;
 
                 LcuManager.Instance.Connected += OnLcuConnected;
                 LcuManager.Instance.Disconnected += OnLcuDisconnected;
                 LcuManager.Instance.Reconnecting += OnLcuReconnecting;
+                LcuManager.Instance.SummonerChanged += OnSummonerChanged;
 
                 // 启动时先显示「检测连接」状态
                 _uiManager!.SetLcuUiState(connected: false, inGame: false);
@@ -477,9 +486,9 @@ namespace League
         /// <param name="maxAttempts">最大重试次数，默认 20</param>
         /// <param name="delayMs">每次间隔毫秒，默认 800</param>
         /// <returns>summoner 与 SGP 均成功时返回 true，否则 false</returns>
-        private async Task<bool> WaitForSessionAndSgpReadyAsync(int maxAttempts = 20, int delayMs = 800)
+        private async Task<bool> WaitForSessionAndSgpReadyAsync(int epoch, int maxAttempts = 20, int delayMs = 800)
         {
-            for (int i = 1; i <= maxAttempts; i++)
+            for (int i = 1; i <= maxAttempts && epoch == _connectionEpoch; i++)
             {
                 try
                 {
@@ -488,7 +497,7 @@ namespace League
                         && !string.IsNullOrEmpty(summoner["puuid"]?.ToString());
 
                     bool sgpOk = false;
-                    if (summonerOk)
+                    if (summonerOk && epoch == _connectionEpoch)
                     {
                         //sgpOk = await Globals.sgpClient.InitSgpAsync(Globals.lcuClient.Client);
                         sgpOk = await Globals.sgpClient.InitSgpAsync(Globals.lcuClient.Client, LcuManager.Instance.SgpServerId);
@@ -510,13 +519,26 @@ namespace League
             return false;
         }
 
-        /// <summary>
-        /// LcuManager 连接成功（含首次连接与重连成功）回调。
-        /// 将 HttpClient 注入 <see cref="Globals.lcuClient"/>，再执行业务初始化；
-        /// finally 中无论成败都按 LcuReady/IsGame 刷新一次 UI，避免卡在「检测中」。
-        /// </summary>
+        // Invalidate outstanding UI work across reconnects and in-client account changes.
+        private int _connectionEpoch;
+        private bool _connecting;
+
+        private void OnSummonerChanged(string? next)
+        {
+            if (!IsHandleCreated || Disposing || IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke(() => OnSummonerChanged(next)); return; }
+            if (next == Globals.CurrentPuuid || (_connecting && Globals.CurrentPuuid == null && next != null)) return;
+            OnLcuDisconnected();
+            if (Insights.Game.Known(next) && LcuManager.Instance.State == LcuConnectionState.Connected)
+                OnLcuConnected();
+        }
+
         private async void OnLcuConnected()
         {
+            if (!IsHandleCreated || Disposing || IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke(OnLcuConnected); return; }
+            int epoch = ++_connectionEpoch;
+            _connecting = true;
             try
             {
                 Debug.WriteLine("[LCU] OnLcuConnected");
@@ -530,7 +552,7 @@ namespace League
                 }
 
                 _uiManager!.LcuReady = true;
-                await InitializeAfterLcuConnected();
+                await InitializeAfterLcuConnected(epoch);
             }
             catch (Exception ex)
             {
@@ -538,7 +560,7 @@ namespace League
             }
             finally
             {
-                // 无论中间是否超时/异常，最终按当前标志刷新一次 UI
+                if (epoch == _connectionEpoch) _connecting = false;
                 try
                 {
                     _uiManager?.SetLcuUiState(_uiManager.LcuReady, _uiManager.IsGame);
@@ -553,6 +575,16 @@ namespace League
         /// </summary>
         private void OnLcuDisconnected()
         {
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            if (InvokeRequired) { BeginInvoke(OnLcuDisconnected); return; }
+            _connectionEpoch++;
+            _connecting = false;
+            _gameFlowWatcher?.ResetAccount();
+            _matchTabContent?.CleanupAllTabs(isFormClosing: true);
+            _matchTabContent = null;
+            Globals.sgpClient.CancelQueries();
+            MatchCache.ClearAll();
+            DisconnectArchive();
             Debug.WriteLine("[LCU] OnLcuDisconnected（确认断开）");
 
             _uiManager!.LcuReady = false;
@@ -590,10 +622,11 @@ namespace League
         /// LCU 连接成功后的业务初始化：资源、英雄、消息构建器、SGP、战绩 Tab、流程监视。
         /// 带会话/SGP 就绪等待，减轻首屏战绩空白；超时仍继续初始化，便于后续强制刷新。
         /// </summary>
-        private async Task InitializeAfterLcuConnected()
+        private async Task InitializeAfterLcuConnected(int epoch)
         {
             // 加载静态资源（不依赖登录完全完成）
-            Globals.resLoading.loadingResource(Globals.lcuClient);
+            try { await Globals.resLoading.LoadResourcesAsync(Globals.lcuClient).WaitAsync(TimeSpan.FromSeconds(12)); }
+            catch (Exception e) { Infrastructure.AppEvents.Failed("resources.load",e); }
 
             if (_championManager != null)
             {
@@ -609,11 +642,12 @@ namespace League
                 }
             }
 
+            if (epoch != _connectionEpoch || IsDisposed) return;
             // 延迟创建 ChatMessageBuilder（依赖 ChampionManager）
             if (_chatMessageBuilder == null && _championManager != null)
             {
                 _chatMessageBuilder = new ChatMessageBuilder(
-                    _playerCardManager.GetAllCachedPlayerInfos,
+                    _playerCardManager!.GetAllCachedPlayerInfos,
                     _championManager!,
                     _appConfig?.HideSelfWhenSending ?? false
                 );
@@ -623,7 +657,8 @@ namespace League
 
             // 等召唤师 + SGP 就绪后再拉战绩，减少空白首屏
             //Debug.WriteLine("[LCU] 等待会话与 SGP 就绪...");
-            bool ready = await WaitForSessionAndSgpReadyAsync(maxAttempts: 20, delayMs: 800);
+            bool ready = await WaitForSessionAndSgpReadyAsync(epoch,maxAttempts: 20, delayMs: 800);
+            if (epoch != _connectionEpoch || IsDisposed) return;
             if (!ready)
             {
                 Debug.WriteLine("[LCU] 会话/SGP 等待超时，仍尝试初始化（可能空白，可后续强制刷新）");
@@ -641,6 +676,7 @@ namespace League
             //_statusBar?.SetConnected(
             //    string.IsNullOrWhiteSpace(LcuManager.Instance.SgpServerId) ? null : region);
             // SGP 初始化完成后（ready 判断之后）
+            if (epoch != _connectionEpoch || IsDisposed) return;
             string sgpId = Globals.sgpClient.SgpServerId;           // SgpSession 解析到的
             if (string.IsNullOrWhiteSpace(sgpId))
                 sgpId = LcuManager.Instance.SgpServerId;            // 命令行可能仍为空
@@ -659,9 +695,11 @@ namespace League
             {
                 RefreshState.ForceMatchRefresh = true; // 首次/重连后走网络，避免脏缓存
                 await InitializeDefaultTab();
+                if (epoch != _connectionEpoch || IsDisposed) return;
                 _configUpdateManager!.PreWarmUiComponents();
 
                 string? currentPhase = await Globals.lcuClient.GetGameflowPhase();
+                if (epoch != _connectionEpoch || IsDisposed) return;
                 if (!string.IsNullOrEmpty(currentPhase))
                     await _gameFlowWatcher!.OnGameflowPhaseChanged(currentPhase, null);
 
@@ -704,7 +742,9 @@ namespace League
         {
             //Debug.WriteLine($"[InitializeDefaultTab] 开始，ForceMatchRefresh={RefreshState.ForceMatchRefresh}");
 
+            int epoch = _connectionEpoch;
             var summoner = await Globals.lcuClient.GetCurrentSummoner();
+            if (epoch != _connectionEpoch || IsDisposed) return;
             string? puuid = summoner?["puuid"]?.ToString();
             if (summoner == null || string.IsNullOrEmpty(puuid))
             {
@@ -712,6 +752,11 @@ namespace League
                 return;
             }
 
+            if (Globals.CurrentPuuid != null && Globals.CurrentPuuid != puuid)
+            {
+                OnSummonerChanged(puuid);
+                return;
+            }
             Globals.CurrentPuuid = puuid;
             Globals.CurrentSummonerName = summoner["gameName"]?.ToString();
 
@@ -719,7 +764,10 @@ namespace League
 
             //Debug.WriteLine($"[InitializeDefaultTab] 当前玩家 PUUID: {Globals.CurrentPuuid}");
 
+            var session = ConnectArchive(puuid, Globals.CurrentSummonerName ?? "");
             var rankedStats = await GetRankedStatsAsync(puuid);
+            if (epoch != _connectionEpoch || Globals.CurrentPuuid != puuid) return;
+            if (session != null) _ = StoreResults(session, null, rankedStats);
             string privacyStatus = GetPrivacyStatus(summoner);
 
             //Debug.WriteLine($"[InitializeDefaultTab] 调用 CreateNewTab，ForceMatchRefresh={RefreshState.ForceMatchRefresh}");
@@ -739,7 +787,7 @@ namespace League
         }
 
 
-        private async void btn_search_Click(object sender, EventArgs e)
+        private async void btn_search_Click(object? sender, EventArgs e)
         {
             btn_search.Enabled = false;
             btn_search.Text = "查询中...";
@@ -764,7 +812,8 @@ namespace League
             }
             catch (Exception ex)
             {
-                MessageBox.Show("查询失败: " + ex.Message);
+                AppEvents.Failed("search.failed",ex);
+                MessageBox.Show("查询失败，请检查客户端连接和战绩权限。");
             }
             finally
             {
@@ -836,7 +885,8 @@ namespace League
             }
             catch (Exception ex)
             {
-                MessageBox.Show("查询失败: " + ex.Message);
+                AppEvents.Failed("search.failed",ex);
+                MessageBox.Show("查询失败，请检查客户端连接和战绩权限。");
             }
             finally
             {
@@ -849,6 +899,7 @@ namespace League
         /// </summary>
         public async Task<JArray?> LoadFullMatchDataAsync(string puuid, int begIndex, int pageSize, string? queueId = null, bool? forceRefresh = null)
         {
+            queueId ??= "";
             bool refreshFlag = forceRefresh ?? RefreshState.ForceMatchRefresh;
 
             // ★ 强制刷新时，先清除该玩家全部缓存，防止新旧分页数据错位
@@ -866,10 +917,14 @@ namespace League
             }
 
             // 发起网络请求
+            var session = _activeProfile;
             var allGames = await Globals.sgpClient.SgpFetchLatestMatches(puuid, begIndex, pageSize, queueId);
 
             // 写入缓存,null 表示失败，不要写入缓存；空数组可以写入（表示“这页确实没数据”）
-            MatchCache.Add(puuid, queueId, begIndex, pageSize, allGames);
+            if (!ReferenceEquals(session,_activeProfile)) return null;
+            if (session != null && puuid == Globals.CurrentPuuid && allGames?.Count > 0)
+                await StoreResults(session, allGames);
+            if (allGames != null) MatchCache.Add(puuid, queueId, begIndex, pageSize, allGames);
 
             // 重置强制刷新状态（只生效一次）
             RefreshState.ForceMatchRefresh = false;
@@ -907,7 +962,8 @@ namespace League
                     catch (Exception ex)
                     {
                         Debug.WriteLine("详情按钮点击异常: " + ex.Message);
-                        MessageBox.Show("打开详情失败: " + ex.Message);
+                        AppEvents.Failed("match.details",ex);
+                        MessageBox.Show("打开详情失败，请稍后重试。");
                     }
                 };
                 matchPanel.ReplayClicked += async delegate (MatchInfo matchInfo)
@@ -955,7 +1011,7 @@ namespace League
         // 为消息发送提供当前Puuid
         public string GetCurrentPuuid()
         {
-            return Globals.CurrentPuuid;
+            return Globals.CurrentPuuid ?? "";
         }
 
         /// <summary>
@@ -972,18 +1028,7 @@ namespace League
 
             try
             {
-                var configPath = "LeagueConfig.json";
-                if (!File.Exists(configPath))
-                {
-                    //Debug.WriteLine("[自动预选] 未找到 LeagueConfig.json 文件（程序所在目录）");
-                    _preSelectedHeroes = new List<PreliminaryHero>();
-                    return _preSelectedHeroes;
-                }
-
-                // 改为异步读取，避免阻塞UI线程
-                var json = await File.ReadAllTextAsync(configPath);
-
-                var config = JsonConvert.DeserializeObject<LeagueConfig>(json);
+                var config = await Task.Run(LeagueConfigManager.Load);
                 if (config?.Preliminary == null || config.Preliminary.Heroes == null || config.Preliminary.Heroes.Count == 0)
                 {
                     //Debug.WriteLine("[自动预选] 配置中 Preliminary 或 Heroes 为空");
@@ -1468,7 +1513,7 @@ namespace League
 
             // 网页 / API 二选一
             if (grpWebAuth != null) grpWebAuth.Enabled = on && web;
-            if (grpApiAuth != null) grpApiAuth.Enabled = on && !web;
+            if (grpApiAuth != null) grpApiAuth.Enabled = true;
 
             // 热键、穿透、校准、测试、区域、目录
             if (lblHotkeyShow != null) lblHotkeyShow.Enabled = on;
@@ -1666,8 +1711,9 @@ namespace League
         #endregion
 
         #region 自动化操作事件处理方法
-        private void imageTabControl1_SelectedIndexChanged(object sender, EventArgs e)
+        private void imageTabControl1_SelectedIndexChanged(object? sender, EventArgs e)
         {
+            if (imageTabControl1.SelectedIndex >= 3) _tab1Poller.Stop();
             _uiManager!.HandleTabSelectionChanged(imageTabControl1.SelectedIndex, _tab1Poller);
         }
 
@@ -1701,16 +1747,7 @@ namespace League
         /// <param name="e"></param>
         private void labChampionSkinBrowser_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
-            if (!_uiManager!.LcuReady)
-            {
-                MessageBox.Show("请先登录英雄联盟客户端并等待连接成功！", "客户端未连接",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            using var form = new League.ChampionSkin.ChampionSkinBrowser(_appConfig!);
-            form.Owner = this;
-            form.ShowDialog();
+            ShowCollection(true);
         }
 
         /// <summary>
@@ -1718,7 +1755,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void checkBoxFilterMode_CheckedChanged(object sender, EventArgs e)
+        private void checkBoxFilterMode_CheckedChanged(object? sender, EventArgs e)
         {
             // 更新内存中的配置
             _appConfig!.FilterByGameMode = checkBoxFilterMode.Checked;
@@ -1739,7 +1776,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void cboCardMatchCount_SelectedIndexChanged(object sender, EventArgs e)
+        private void cboCardMatchCount_SelectedIndexChanged(object? sender, EventArgs e)
         {
             if (_appConfig == null) return;
 
@@ -1765,7 +1802,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void ModeCheckBox_CheckedChanged(object sender, EventArgs e)
+        private void ModeCheckBox_CheckedChanged(object? sender, EventArgs e)
         {
             if (_appConfig == null) return;
 
@@ -1788,7 +1825,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void AutoAccept_CheckedChanged(object sender, EventArgs e)
+        private void AutoAccept_CheckedChanged(object? sender, EventArgs e)
         {
             SaveAutoAcceptConfig();
         }
@@ -1798,7 +1835,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void cboAutoAcceptDelay_SelectedIndexChanged(object sender, EventArgs e)
+        private void cboAutoAcceptDelay_SelectedIndexChanged(object? sender, EventArgs e)
         {
             SaveAutoAcceptConfig();
         }
@@ -1828,7 +1865,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void SendMode_CheckedChanged(object sender, EventArgs e)
+        private void SendMode_CheckedChanged(object? sender, EventArgs e)
         {
             if (rbModeCustom == null || txtCustomContent == null || _appConfig == null) return;
 
@@ -1850,7 +1887,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void TxtCustomContent_Leave(object sender, EventArgs e)
+        private void TxtCustomContent_Leave(object? sender, EventArgs e)
         {
             if (txtCustomContent == null || _appConfig == null) return;
 
@@ -1866,7 +1903,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void HideSelf_CheckedChanged(object sender, EventArgs e)
+        private void HideSelf_CheckedChanged(object? sender, EventArgs e)
         {
             if (_appConfig == null) return;
             _appConfig.HideSelfWhenSending = chkHideSelf.Checked;
@@ -1879,7 +1916,7 @@ namespace League
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void UseChampionName_CheckedChanged(object sender, EventArgs e)
+        private void UseChampionName_CheckedChanged(object? sender, EventArgs e)
         {
             if (_appConfig == null) return;
             _appConfig.UseChampionNameWhenSending = chkUseChampionName.Checked;
@@ -1979,6 +2016,7 @@ namespace League
             LcuManager.Instance.Connected -= OnLcuConnected;
             LcuManager.Instance.Disconnected -= OnLcuDisconnected;
             LcuManager.Instance.Reconnecting -= OnLcuReconnecting;
+            LcuManager.Instance.SummonerChanged -= OnSummonerChanged;
 
             _hotkeyManager?.Dispose();
             base.OnFormClosing(e);
@@ -2036,7 +2074,7 @@ namespace League
         /// 重启客户端界面（不退出登录）
         /// 适用于：选人卡住、大厅加载不全、按钮点不动等情况
         /// </summary>
-        private async void btnRestartUx_Click(object sender, EventArgs e)
+        private async void btnRestartUx_Click(object? sender, EventArgs e)
         {
             if (_clientUtility == null)
             {
@@ -2062,7 +2100,7 @@ namespace League
         /// <summary>
         /// 强制结束所有相关客户端进程（解决残留进程问题）
         /// </summary>
-        private void btnCloseClients_Click(object sender, EventArgs e)
+        private void btnCloseClients_Click(object? sender, EventArgs e)
         {
             if (_clientUtility == null)
                 _clientUtility = new ClientUtilityService();

@@ -1,9 +1,9 @@
 ﻿using League.Models;
 using League.UIState;
 using League.Controls;
+using MessageBox = League.Controls.Notice;
 using Newtonsoft.Json.Linq;
 using System.Diagnostics;
-using System.IO.Compression;
 using static League.FormMain;
 
 namespace League.Managers
@@ -43,289 +43,94 @@ namespace League.Managers
             http.DefaultRequestHeaders.UserAgent.ParseAdd("LeagueHistory-AutoUpdater/1.0");
         }
 
-        #region 版本更新管理
-        /// <summary>
-        /// 程序启动时调用即可（你已经在 FormMain_Load 里调用了）
-        /// </summary>
         public async Task CheckForUpdates()
         {
-            try
+            var local = VersionInfo.Parse(VersionInfo.GetLocalVersion());
+            var endpoints = new[]
             {
-                string localVerStr = VersionInfo.GetLocalVersion();
-                var localVer = VersionInfo.Parse(localVerStr);
-
-                // 优先 Gitee，失败再试 GitHub
-                string[] apiUrls =
-                {
-                    "https://gitee.com/api/v5/repos/annals-code/LeagueHistory-Update/releases/latest",
-                    "https://api.github.com/repos/mizi6654/LeagueHistory/releases/latest"
-                };
-
-                JObject release = null;
-                string sourceName = "";
-
-                foreach (var url in apiUrls)
-                {
-                    try
-                    {
-                        string json = await http.GetStringAsync(url);
-                        release = JObject.Parse(json);
-                        sourceName = url.Contains("gitee.com") ? "Gitee" : "GitHub";
-                        Debug.WriteLine($"[自动更新] 成功从 {sourceName} 获取到最新版本信息");
-                        break;
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"[自动更新] {url} 请求失败: {ex.Message}");
-                    }
-                }
-
-                if (release == null)
-                {
-                    Debug.WriteLine("[自动更新] 所有更新源都无法访问，跳过更新检查");
-                    return;
-                }
-
-                string tag = release["tag_name"]?.ToString() ?? "";
-                var remoteVer = VersionInfo.Parse(tag);
-
-                if (remoteVer <= localVer)
-                {
-                    Debug.WriteLine($"[自动更新] 当前已是最新版本：{localVerStr}（来源：{sourceName}）");
-                    return;
-                }
-
-                string changelog = release["body"]?.ToString()?.Replace("\r\n", "\n") ?? "无更新日志";
-                string releaseName = release["name"]?.ToString() ?? tag;
-
-                // 找 zip 资源（兼容 GitHub 和 Gitee）
-                // 优先找真正上传的安装包，排除 Gitee 自动生成的源码包
-                string zipUrl = null;
-                var assets = release["assets"] as JArray;
-                if (assets != null)
-                {
-                    // 第一轮：优先找名字里包含 "League" 的 zip（你上传的那个）
-                    foreach (var asset in assets)
-                    {
-                        string name = asset["name"]?.ToString() ?? "";
-                        if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
-                            name.Contains("League", StringComparison.OrdinalIgnoreCase))
-                        {
-                            zipUrl = asset["browser_download_url"]?.ToString()
-                                  ?? asset["url"]?.ToString();
-                            break;
-                        }
-                    }
-
-                    // 第二轮：如果没找到，再随便取一个 .zip（兜底）
-                    if (string.IsNullOrEmpty(zipUrl))
-                    {
-                        foreach (var asset in assets)
-                        {
-                            string name = asset["name"]?.ToString() ?? "";
-                            if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                            {
-                                zipUrl = asset["browser_download_url"]?.ToString()
-                                      ?? asset["url"]?.ToString();
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (string.IsNullOrEmpty(zipUrl))
-                {
-                    MessageBox.Show("检测到新版本，但未找到 zip 下载地址，请手动更新。", "更新提示",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-
-                // 弹窗确认
-                string msg = $"发现新版本：{releaseName}\n\n" +
-                             $"当前版本：{localVerStr}\n" +
-                             $"更新来源：{sourceName}\n\n" +
-                             $"更新内容：\n{changelog}\n\n" +
-                             $"是否立即下载并自动更新？（更新后程序将自动重启）";
-
-                if (MessageBox.Show(msg, "软件更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                {
-                    Debug.WriteLine("[自动更新] 用户取消更新");
-                    return;
-                }
-
-                await PerformAutoUpdate(zipUrl, tag.TrimStart('v', 'V'), sourceName);
-            }
-            catch (Exception ex)
+                ("Gitee","https://gitee.com/api/v5/repos/annals-code/LeagueHistory-Update/releases/latest"),
+                ("GitHub","https://api.github.com/repos/mizi6654/LeagueHistory/releases/latest")
+            };
+            Version? pending = null;
+            foreach (var (name,url) in endpoints)
             {
-                Debug.WriteLine("[自动更新检查失败] " + ex.Message);
+                if (_mainForm.IsDisposed) return;
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    var release = JObject.Parse(await http.GetStringAsync(url,timeout.Token));
+                    var next = VersionInfo.Parse(release.Value<string>("tag_name") ?? "");
+                    if (next <= local || next.Build < 0 || release.Value<bool>("prerelease")) continue;
+                    pending = next;
+                    var file = (release["assets"] as JArray)?.OfType<JObject>()
+                        .FirstOrDefault(a => a.Value<string>("name")?.Equals("LeagueHistory-win-x64.zip",StringComparison.OrdinalIgnoreCase) == true);
+                    string? digest = file?.Value<string>("digest");
+                    if (!Uri.TryCreate(file?.Value<string>("browser_download_url"),UriKind.Absolute,out var uri) ||
+                        uri.Scheme != "https" || uri.Host is not ("github.com" or "gitee.com") ||
+                        digest == null || !digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase) ||
+                        digest.Length != 71 || !Environment.Is64BitOperatingSystem) continue;
+                    var signature = (release["assets"] as JArray)?.OfType<JObject>()
+                        .FirstOrDefault(a => a.Value<string>("name") == "LeagueHistory-win-x64.zip.sig");
+                    if (Publisher.Key.Length == 0 || !Uri.TryCreate(signature?.Value<string>("browser_download_url"),
+                        UriKind.Absolute,out var sig) || sig.Scheme != "https" || sig.Host != uri.Host) continue;
+                    using var proof = await http.GetAsync(sig,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                    proof.EnsureSuccessStatusCode();
+                    await proof.Content.LoadIntoBufferAsync(256,timeout.Token);
+                    if (!Publisher.Verify(Publisher.Key,await proof.Content.ReadAsStringAsync(timeout.Token),next,digest[7..])) continue;
+                    if (_mainForm.IsDisposed) return;
+                    var notes = release.Value<string>("body") ?? "";
+                    if (MessageBox.Show(_mainForm,$"{local}  →  {next}     {name}\n\n{notes[..Math.Min(notes.Length,1500)]}\n\n下载并验证新版本？启动成功后将自动切换，原版本会保留。",
+                        "软件更新",MessageBoxButtons.YesNo,MessageBoxIcon.Question) == DialogResult.Yes)
+                        await Install(uri,digest[7..],next,name);
+                    return;
+                }
+                catch (Exception e) { Infrastructure.AppEvents.Failed("update.check",e); }
             }
+            if (pending != null && !_mainForm.IsDisposed)
+                MessageBox.Show(_mainForm,$"已发现 {pending}，未能验证发布签名或 x64 更新包。请到项目发布页手动更新。","软件更新");
         }
 
-        private async Task PerformAutoUpdate(string zipUrl, string newVersion, string sourceName = "Gitee / GitHub")
+        private async Task Install(Uri uri,string digest,Version version,string source)
         {
-            string tempDir = Path.Combine(Path.GetTempPath(), "LeagueUpdaterTemp");
-            string zipPath = Path.Combine(tempDir, "update.zip");
-            string extractPath = Path.Combine(tempDir, "extract");
-            ProgressForm progressForm = null;
-
+            using var progress = new ProgressForm(source) { ControlBox = false };
+            progress.Show(_mainForm);
+            _mainForm.Enabled = false;
             try
             {
-                // 传入来源名称，实现动态显示
-                progressForm = new ProgressForm(sourceName);
-                progressForm.Owner = _mainForm;
-                progressForm.Show(_mainForm);
-
-                await Task.Delay(300);   // 稍微缩短一点初始延迟
-
-                await Task.Run(async () =>
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+                using var response = await http.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                response.EnsureSuccessStatusCode();
+                using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+                using var bytes = new MemoryStream();
+                byte[] buffer = new byte[81920];
+                int read;
+                long total = response.Content.Headers.ContentLength ?? 0, last = -1;
+                while ((read = await stream.ReadAsync(buffer,timeout.Token)) > 0)
                 {
-                    // 清空并创建临时目录
-                    if (Directory.Exists(tempDir))
-                    {
-                        try { Directory.Delete(tempDir, true); } catch { }
-                    }
-                    Directory.CreateDirectory(tempDir);
-                    Directory.CreateDirectory(extractPath);
-
-                    // ==================== 下载部分 ====================
-                    int retryCount = 0;
-                    const int maxDownloadRetries = 3;
-                    bool downloadSuccess = false;
-
-                    while (retryCount < maxDownloadRetries && !downloadSuccess)
-                    {
-                        try
-                        {
-                            var randomQuery = "?t=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                            string freshZipUrl = zipUrl + randomQuery;
-
-                            using var request = new HttpRequestMessage(HttpMethod.Get, freshZipUrl);
-                            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue
-                            {
-                                NoCache = true,
-                                NoStore = true
-                            };
-
-                            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-                            response.EnsureSuccessStatusCode();
-
-                            var totalBytes = response.Content.Headers.ContentLength.GetValueOrDefault(-1L);
-                            using var remoteStream = await response.Content.ReadAsStreamAsync();
-                            using var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None);
-
-                            byte[] buffer = new byte[81920];
-                            long downloadedBytes = 0;
-                            int bytesRead;
-
-                            while ((bytesRead = await remoteStream.ReadAsync(buffer)) > 0)
-                            {
-                                await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                                downloadedBytes += bytesRead;
-
-                                if (totalBytes > 0)
-                                {
-                                    int percent = (int)((downloadedBytes * 100L) / totalBytes);
-                                    progressForm.Invoke(() => progressForm.UpdateStatus(
-                                        $"正在从 {sourceName} 下载中... {percent}%  ({downloadedBytes / 1024.0 / 1024.0:F1} MB)\r\n" +
-                                        "（速度受网络影响，可能较慢，请勿关闭窗口）", percent));
-                                }
-                            }
-
-                            downloadSuccess = true;
-                        }
-                        catch (Exception ex) when (ex is HttpRequestException || ex is IOException)
-                        {
-                            retryCount++;
-                            if (retryCount >= maxDownloadRetries) throw;
-
-                            progressForm.Invoke(() => progressForm.UpdateStatus(
-                                $"下载失败，正在第 {retryCount}/{maxDownloadRetries} 次重试...\r\n" +
-                                $"来源：{sourceName}", null));
-                            await Task.Delay(3000 * retryCount);
-                        }
-                    }
-
-                    if (!downloadSuccess)
-                        throw new Exception("多次尝试后仍无法下载更新包");
-
-                    progressForm.Invoke(() => progressForm.UpdateStatus("下载完成，正在解压..."));
-
-                    // ==================== 解压 ====================
-                    using (var archive = ZipFile.OpenRead(zipPath))
-                    {
-                        foreach (var entry in archive.Entries)
-                        {
-                            if (string.IsNullOrEmpty(entry.Name)) continue;
-
-                            string destPath = Path.Combine(extractPath, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
-                            string destDir = Path.GetDirectoryName(destPath)!;
-
-                            if (!Directory.Exists(destDir))
-                                Directory.CreateDirectory(destDir);
-
-                            if (File.Exists(destPath))
-                                File.Delete(destPath);
-
-                            entry.ExtractToFile(destPath);
-                        }
-                    }
-
-                    progressForm.Invoke(() => progressForm.UpdateStatus("解压完成，正在生成更新脚本..."));
-
-                    // ==================== 生成带备份恢复的 BAT ====================
-                    string batPath = Path.Combine(tempDir, "update.bat");
-                    string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-                    string exeName = Path.GetFileName(Application.ExecutablePath);
-
-                    string batContent = $@"
-@echo off
-title 更新中，请勿关闭...
-timeout /t 2 /nobreak >nul
-
-REM 备份用户配置文件
-if exist ""{appDir}\LeagueConfig.json"" (
-    copy /y ""{appDir}\LeagueConfig.json"" ""{tempDir}\LeagueConfig.json.bak"" >nul
-)
-
-REM 全量覆盖更新文件
-xcopy ""{extractPath}\*.*"" ""{appDir}\"" /s /e /y /q /i /h
-
-REM 恢复用户配置文件（防止被新版本的json覆盖）
-if exist ""{tempDir}\LeagueConfig.json.bak"" (
-    copy /y ""{tempDir}\LeagueConfig.json.bak"" ""{appDir}\LeagueConfig.json"" >nul
-)
-
-echo {newVersion} > ""{appDir}\version.txt""
-
-start """" /d ""{appDir}"" ""{exeName}""
-rd /s /q ""{tempDir}""
-exit";
-
-                    File.WriteAllText(batPath, batContent, System.Text.Encoding.UTF8);
-
-                    // 启动 BAT 并退出当前程序
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = batPath,
-                        UseShellExecute = true,
-                        CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden
-                    });
-
-                    progressForm.Invoke(() =>
-                    {
-                        progressForm.Complete("更新完成，正在重启程序...");
-                        Application.Exit();
-                    });
-                });
+                    if (bytes.Length+read > 256L*1024*1024) throw new InvalidDataException("更新包过大");
+                    bytes.Write(buffer,0,read);
+                    long mb = bytes.Length/1048576;
+                    if (mb == last) continue;
+                    last = mb;
+                    progress.UpdateStatus($"正在下载  {mb} MB",total > 0 ? (int)(bytes.Length*100/total) : null);
+                }
+                progress.UpdateStatus("正在验证文件并等待新版启动…");
+                bytes.Position = 0;
+                var store = new ReleaseStore(ReleaseStore.Root);
+                bool ok = await Task.Run(() => store.Activate(store.Stage(bytes,digest,version),true));
+                if (!ok) throw new InvalidOperationException("新版启动失败");
+                progress.Close();
+                Application.Exit();
             }
-            catch (Exception ex)
+            catch (Exception e)
             {
-                progressForm?.Invoke(() => progressForm.Complete($"更新失败: {ex.Message}"));
-                Debug.WriteLine("[自动更新失败] " + ex);
+                Infrastructure.AppEvents.Failed("update.install",e);
+                if (_mainForm.IsDisposed) return;
+                progress.Close();
+                _mainForm.Enabled = true;
+                MessageBox.Show(_mainForm,"更新未能完成，已保留当前版本。请检查网络、文件完整性与安装目录权限。","软件更新");
             }
         }
-        #endregion
 
         #region 配置管理
         /// <summary>
@@ -392,8 +197,6 @@ exit";
             {
                 try
                 {
-                    // 预热LCU客户端
-                    await PreWarmLcuClient();
 
                     // 预热资源加载器
                     await PreWarmResourceLoader();
@@ -405,24 +208,6 @@ exit";
                     Debug.WriteLine($"后台预热失败: {ex}");
                 }
             });
-        }
-
-        /// <summary>
-        /// 预热LCU客户端
-        /// </summary>
-        private async Task PreWarmLcuClient()
-        {
-            try
-            {
-                await Globals.lcuClient.GetSummonerByNameAsync("fake_prewarm#0000");
-            }
-            catch { }
-
-            try
-            {
-                await Globals.lcuClient.GetCurrentRankedStatsAsync("fake-prewarm-puuid");
-            }
-            catch { }
         }
 
         /// <summary>

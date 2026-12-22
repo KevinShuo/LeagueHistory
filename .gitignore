@@ -361,3 +361,13 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Local client data
+LeagueConfig.json*
+ChatOcr/
+matches.db*
+matches.backup.db*
+active-release.json*
+/Releases/
+last_lcu_cache.json
+log/

@@ -1,127 +1,45 @@
-﻿using System.Drawing.Drawing2D;
+namespace League.Controls;
 
-namespace League.Controls
+// The workspace owns the accessible navigation buttons. Keep the original page indexes
+// for game-flow events and use the entire tab area for page content.
+public class ImageTabControl : TabControl
 {
-    public class ImageTabControl : TabControl
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool NightMode { get; set; }
+    public override Rectangle DisplayRectangle => ClientRectangle;
+
+    public ImageTabControl()
     {
-        private int _tabPadding = 1;
-        private Size _imageSize = new Size(40, 40);
-        private Color _separatorColor = Color.Gray;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+    }
 
-        public ImageTabControl()
-        {
-            // 控件支持设计器
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+    protected override void OnPaint(PaintEventArgs e) => e.Graphics.Clear(ThemeDrawing.Background(NightMode));
+}
 
-            // 设置 TabControl 样式
-            Alignment = TabAlignment.Left;
-            DrawMode = TabDrawMode.OwnerDrawFixed;
-            SizeMode = TabSizeMode.Fixed;
+internal sealed class RailButton(int icon, string caption) : Button
+{
+    private bool active;
+    internal void SelectRoute(bool selected)
+    {
+        if (active == selected) return;
+        active = selected;
+        Invalidate();
+    }
 
-            ItemSize = new Size(_imageSize.Height + 10, _imageSize.Width + 10);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.Clear(BackColor);
-
-            // 绘制每个选项卡上的图片
-            for (int i = 0; i < TabPages.Count; i++)
-            {
-                DrawTabImage(e.Graphics, i);
-            }
-
-            // 绘制分隔线
-            DrawSeparatorLine(e.Graphics);
-
-        }
-
-
-        private void DrawTabImage(Graphics g, int index)
-        {
-            Rectangle tabRect = GetTabRect(index);
-            bool isSelected = SelectedIndex == index;
-            tabRect.Inflate(-_tabPadding, -_tabPadding);
-
-            using (var brush = new SolidBrush(isSelected ? Color.White : Color.FromArgb(230, 230, 230)))
-            {
-                g.FillRectangle(brush, tabRect);
-            }
-
-            // BorderStyle.FixedSingle → 黑色、1像素边框
-            //using (var pen = new Pen(Color.Lime, 1))
-            //{
-            //    g.DrawRectangle(pen, tabRect);
-            //}
-
-            Image img = GetTabImage(TabPages[index]);
-            if (img != null)
-            {
-                float ratioX = (float)tabRect.Width / img.Width;
-                float ratioY = (float)tabRect.Height / img.Height;
-
-                float ratio = Math.Min(ratioX, ratioY);
-
-                int newWidth = (int)(img.Width * ratio);
-                int newHeight = (int)(img.Height * ratio);
-
-                int offsetX = tabRect.X + (tabRect.Width - newWidth) / 2;
-                int offsetY = tabRect.Y + (tabRect.Height - newHeight) / 2;
-
-                Rectangle imgRect = new Rectangle(offsetX, offsetY, newWidth, newHeight);
-
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-
-                g.DrawImage(img, imgRect);
-            }
-
-            // 加灰色蒙层
-            if (!isSelected)
-            {
-                using (var overlay = new SolidBrush(Color.FromArgb(120, Color.Gray)))
-                {
-                    g.FillRectangle(overlay, tabRect);
-                }
-            }
-
-            // 选中 tab 可以画高亮边框
-            if (isSelected)
-            {
-                using (var pen = new Pen(Color.DodgerBlue, 1))
-                {
-                    g.DrawRectangle(pen, tabRect);
-                }
-            }
-            else
-            {
-                using (var pen = new Pen(Color.DarkGray, 1))
-                {
-                    g.DrawRectangle(pen, tabRect);
-                }
-            }
-        }
-
-
-        private Image GetTabImage(TabPage page)
-        {
-            return page.Tag as Image;
-        }
-
-        private void DrawSeparatorLine(Graphics g)
-        {
-            int x = GetTabRect(0).Right + _tabPadding;
-            using (var pen = new Pen(_separatorColor, 1))
-            {
-                g.DrawLine(pen, x, 0, x, Height);
-            }
-        }
-
-        protected override void OnDrawItem(DrawItemEventArgs e)
-        {
-            // 忽略默认绘制
-        }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        int D(int v) => LogicalToDeviceUnits(v);
+        var g = e.Graphics;
+        g.Clear(ThemeDrawing.Navy);
+        var hot = ClientRectangle.Contains(PointToClient(Cursor.Position));
+        var color = active ? ThemeDrawing.Gold : hot ? Color.White : Color.FromArgb(171,188,201);
+        var rect = Rectangle.Inflate(ClientRectangle,-D(7),-D(2));
+        if (active || hot) ThemeDrawing.Box(g,rect,active ? Color.FromArgb(47,41,31) : Color.FromArgb(23,34,48),4);
+        if (active) ThemeDrawing.Box(g,new(0,Height/4,D(3),Height/2),ThemeDrawing.Gold,1);
+        ThemeDrawing.Icon(g,icon,D(19),(Height-D(18))/2,D(18),color);
+        if (Width > D(90)) TextRenderer.DrawText(g,caption,Font,new Rectangle(D(48),0,Width-D(50),Height),color,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,rect);
     }
 }

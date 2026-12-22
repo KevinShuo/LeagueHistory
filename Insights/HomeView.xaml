@@ -1,0 +1,172 @@
+<UserControl x:Class="League.Insights.HomeView" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ FontFamily="Microsoft YaHei UI" FontSize="13" Background="{DynamicResource Base}" Foreground="{DynamicResource Text}"
+ UseLayoutRounding="True" SnapsToDevicePixels="True">
+ <UserControl.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Padding" Value="14,7"/>
+   <Setter Property="Background" Value="{DynamicResource Surface}"/>
+   <Setter Property="Foreground" Value="{DynamicResource Gold}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="frame" Padding="{TemplateBinding Padding}" BorderBrush="{TemplateBinding BorderBrush}"
+       Background="{TemplateBinding Background}" BorderThickness="1" CornerRadius="4">
+       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="frame" Property="Opacity" Value=".65"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="frame" Property="Opacity" Value=".55"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="Border" x:Key="Panel">
+   <Setter Property="CornerRadius" Value="6"/><Setter Property="Background" Value="{DynamicResource Surface}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Line}"/><Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="Padding" Value="20,16"/>
+  </Style>
+  <Style TargetType="TextBlock" x:Key="HintTextStyle"><Setter Property="Foreground" Value="{DynamicResource HintBrush}"/><Setter Property="FontSize" Value="12"/></Style>
+  <Style TargetType="TextBlock" x:Key="Heading"><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+  <Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb>
+     <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Margin="1" Background="{DynamicResource Line}" CornerRadius="3"/></ControlTemplate></Thumb.Template></Thumb>
+    </Track.Thumb></Track>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </UserControl.Resources>
+ <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="Scroller">
+  <StackPanel Margin="24,16,24,22" MaxWidth="1540">
+   <DockPanel Margin="0,0,0,16">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Content="生涯档案" Click="Navigate" Tag="career" Margin="0,0,10,0"/>
+     <Button Content="查看档案" Click="Navigate" Tag="accounts" Margin="0,0,10,0"/>
+     <Button Content="智能选人" Click="Navigate" Tag="draft" Foreground="White" Background="#885F28" BorderBrush="#B18748"/>
+    </StackPanel>
+    <TextBlock Text="{Binding Title}" FontSize="23" FontWeight="Bold" VerticalAlignment="Center"/>
+   </DockPanel>
+   <Border CornerRadius="7" ClipToBounds="True" BorderThickness="1" BorderBrush="#605136" Background="#101F2E">
+    <Grid Height="174">
+     <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#1A3548"/><GradientStop Color="#0D1A29" Offset=".68"/><GradientStop Color="#303334" Offset="1"/>
+     </LinearGradientBrush></Rectangle.Fill></Rectangle>
+     <Image x:Name="Scene" HorizontalAlignment="Right" Stretch="Uniform" Margin="0,-5,12,-5"/>
+     <Image x:Name="Splash" HorizontalAlignment="Right" Stretch="UniformToFill" Width="630" VerticalAlignment="Top"/>
+     <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+      <GradientStop Color="#101C2A"/><GradientStop Color="#EF12283A" Offset=".36"/><GradientStop Color="#00152938" Offset=".78"/>
+     </LinearGradientBrush></Rectangle.Fill></Rectangle>
+     <StackPanel VerticalAlignment="Center" Margin="26,0,0,0" HorizontalAlignment="Left" MaxWidth="500">
+      <TextBlock Text="{Binding Context}" Foreground="#E7C583" FontSize="12"/>
+      <TextBlock Text="{Binding Account}" Foreground="#FFF1D3" FontSize="28" FontWeight="Bold" Margin="0,6" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,13">
+       <Viewbox Width="26" Height="22" Margin="0,0,8,0" ToolTip="最近一次段位快照">
+        <Canvas Width="36" Height="29">
+         <Path Data="M 0,2 L 15,8 18,28 4,14 9,14 2,8 7,8 Z M 36,2 L 21,8 18,28 32,14 27,14 34,8 29,8 Z"
+            Fill="#C39A5E" Stroke="#F3D79A" StrokeThickness="0.7"/>
+         <Path Data="M 18,1 L 27,9 24,20 18,27 12,20 9,9 Z" Fill="#102131" Stroke="#F4DBA2" StrokeThickness="1.4"/>
+         <Path Data="M 18,5 L 24,11 18,21 12,11 Z" Fill="{Binding Gem}"/>
+         <Path Data="M 18,5 L 18,12 12,11 Z" Fill="#9EFFFFFF"/>
+        </Canvas>
+       </Viewbox>
+       <TextBlock Text="{Binding Rank}" Foreground="#CAD8E4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal">
+       <Button Content="{Binding SwitchTitle}" Tag="switch" Click="Navigate" Background="#253443" Foreground="#F5D492" BorderBrush="#9D8352"/>
+       <Button Content="查看战绩  ›" Tag="history" Click="Navigate" Background="Transparent" Foreground="#DFE6E7" BorderBrush="Transparent" Margin="8,0"/>
+      </StackPanel>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,14,-12,14">
+    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+    <ItemsControl.ItemTemplate><DataTemplate>
+     <Border Style="{StaticResource Panel}" Margin="0,0,12,0" Padding="18,12">
+      <StackPanel>
+       <TextBlock Text="{Binding Label}" Style="{StaticResource HintTextStyle}"/>
+       <TextBlock Text="{Binding Value}" FontSize="24" FontWeight="Bold" Foreground="{DynamicResource Gold}" Margin="0,3" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Text="{Binding Extra}" Style="{StaticResource HintTextStyle}" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+     </Border>
+    </DataTemplate></ItemsControl.ItemTemplate>
+   </ItemsControl>
+   <Grid x:Name="Recent">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="1.55*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Style="{StaticResource Panel}">
+     <StackPanel>
+      <DockPanel Margin="0,0,0,13">
+       <Button DockPanel.Dock="Right" Content="全部复盘  ›" Tag="review" Click="Navigate" Padding="10,4"/>
+       <TextBlock Style="{StaticResource Heading}" Text="最近对局" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock Text="{Binding Empty}" Style="{StaticResource HintTextStyle}" TextWrapping="Wrap"/>
+      <ItemsControl ItemsSource="{Binding Games}">
+       <ItemsControl.ItemTemplate><DataTemplate>
+        <Button Padding="0,4" HorizontalContentAlignment="Stretch" Background="Transparent" BorderBrush="Transparent" Click="OpenGame">
+         <Grid Height="40">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="4"/><ColumnDefinition Width="48"/><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
+          <Border Background="{Binding Color}" CornerRadius="2" Margin="0,4,1,4"/>
+          <TextBlock Grid.Column="1" Text="{Binding Result}" Foreground="{Binding Color}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center">
+           <TextBlock Text="{Binding Match.Hero}" Foreground="{DynamicResource Text}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+           <TextBlock Text="{Binding Match.Mode}" Style="{StaticResource HintTextStyle}" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+          <TextBlock Grid.Column="3" Text="{Binding Stats}" Foreground="{DynamicResource Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Column="4" Text="{Binding Match.Role}" Style="{StaticResource HintTextStyle}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="5" Text="{Binding Time}" Style="{StaticResource HintTextStyle}" VerticalAlignment="Center"/>
+         </Grid>
+        </Button>
+       </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </StackPanel>
+    </Border>
+    <Border Grid.Column="2" Style="{StaticResource Panel}">
+     <StackPanel>
+      <DockPanel Margin="0,0,0,14">
+       <Button DockPanel.Dock="Right" Content="调整目标" IsEnabled="{Binding CanEdit}" Click="Edit" Padding="10,4"/>
+       <TextBlock Text="本周训练" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
+      </DockPanel>
+      <ItemsControl ItemsSource="{Binding Lines}">
+       <ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="0,0,0,14">
+        <DockPanel Margin="0,0,0,8">
+         <TextBlock DockPanel.Dock="Right" Text="{Binding Target}" Style="{StaticResource HintTextStyle}" Margin="12,0,0,0"/>
+         <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Foreground="{DynamicResource Gold}" FontWeight="Bold"/>
+         <TextBlock Text="{Binding Name}"/>
+        </DockPanel>
+        <ProgressBar Height="4" Value="{Binding Percent,Mode=OneWay}" BorderThickness="0" Background="{DynamicResource Line}" Foreground="{DynamicResource Gold}"/>
+       </StackPanel></DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <TextBlock Text="{Binding Favorite}" Style="{StaticResource HintTextStyle}" TextWrapping="Wrap"/>
+     </StackPanel>
+    </Border>
+   </Grid>
+   <StackPanel x:Name="Career" Visibility="Collapsed" Margin="0,14,0,0">
+    <WrapPanel x:Name="Periods" Margin="0,0,0,12">
+     <Button Tag="0" Click="ChangePeriod" Content="日报"/><Button Tag="1" Click="ChangePeriod" Content="周报" Margin="6,0"/>
+     <Button Tag="2" Click="ChangePeriod" Content="月报"/><Button Tag="3" Click="ChangePeriod" Content="赛季" Margin="6,0"/>
+     <Button Tag="4" Click="ChangePeriod" Content="年度"/><Button Click="Share" Content="导出战报" Margin="20,0,0,0" IsEnabled="{Binding CanShare}"/>
+     <Button Content="调整目标和赛季" IsEnabled="{Binding CanEdit}" Click="Edit" Margin="8,0"/>
+    </WrapPanel>
+    <Border Style="{StaticResource Panel}">
+     <StackPanel>
+      <TextBlock Text="{Binding Summary}" Style="{StaticResource Heading}"/>
+      <TextBlock Text="{Binding Detail}" Margin="0,6,0,14" Style="{StaticResource HintTextStyle}"/>
+      <TextBlock Text="分路效率  ·  排位" Foreground="{DynamicResource Gold}"/>
+      <ItemsControl ItemsSource="{Binding Roles}" Margin="0,6,0,16">
+       <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+       <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Margin="0,3,18,3"/></DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <TextBlock Text="段位与胜点  ·  按日取最后一次记录" Foreground="{DynamicResource Gold}"/>
+      <TextBlock Text="{Binding Peak}" Margin="0,7"/>
+      <Canvas x:Name="Curve" Height="100" ClipToBounds="True" SizeChanged="DrawCurve"/>
+      <TextBlock Text="{Binding Changes}" LineHeight="24" TextWrapping="Wrap"/>
+     </StackPanel>
+    </Border>
+   </StackPanel>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

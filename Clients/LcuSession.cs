@@ -11,110 +11,61 @@ namespace League.Clients
     /// </summary>
     public class LcuSession : IDisposable
     {
-        private LcuConnectionManager _connectionManager;
-        private ServiceFactory _serviceFactory;
-        private MessageServiceManager _messageManager;
-        private LcuClient _lcuClient;
+        private readonly LcuConnectionManager _connectionManager = new();
 
-        // 服务实例
-        private SummonerService _summonerService;
-        private MatchService _matchService;
-        private RankedService _rankedService;
-        private GameflowService _gameflowService;
-        private ReplayService _replayService;
-        private ChampionSelectService _championSelectService;
-        private ChatService _chatService;
-        private ChampionMasteryService _championMasteryService;
-
-        public ChatService ChatService => _chatService;
-
-        /// <summary>
-        /// 获取HTTP客户端（保持向后兼容）
-        /// </summary>
-        public HttpClient Client => _lcuClient?.HttpClient;
-
-        public LcuSession()
+        // Reconnect publishes the client and all of its dependent services together.
+        private sealed class Services
         {
-            _connectionManager = new LcuConnectionManager();
-            _serviceFactory = new ServiceFactory();
+            public LcuClient Client { get; }
+            public MessageServiceManager Messages { get; }
+            public SummonerService Summoner { get; }
+            public MatchService Match { get; }
+            public RankedService Ranked { get; }
+            public GameflowService Gameflow { get; }
+            public ReplayService Replay { get; }
+            public ChampionSelectService ChampionSelect { get; }
+            public ChatService Chat { get; }
+            public ChampionMasteryService ChampionMastery { get; }
+
+            public Services(LcuClient client)
+            {
+                Client = client;
+                var factory = new ServiceFactory();
+                Gameflow = factory.CreateGameflowService(client);
+                Summoner = factory.CreateSummonerService(client);
+                Match = factory.CreateMatchService(client);
+                Ranked = factory.CreateRankedService(client);
+                Replay = factory.CreateReplayService(client);
+                ChampionSelect = factory.CreateChampionSelectService(client, Gameflow);
+                Chat = factory.CreateChatService(client);
+                ChampionMastery = factory.CreateChampionMasteryService(client);
+                Messages = new MessageServiceManager(Chat);
+            }
         }
 
-        /// <summary>
-        /// 初始化LCU连接
-        /// </summary>
+        private volatile Services? _services;
+        public ChatService? ChatService => _services?.Chat;
+        public HttpClient? Client => _services?.Client.HttpClient;
+
         public async Task<bool> InitializeAsync()
         {
             var (success, client) = await _connectionManager.InitializeAsync();
-
-            if (!success || client == null)
-            {
-                return false;
-            }
-
-            _lcuClient = client;
-
-            // 初始化各个服务
-            InitializeServices();
-
-            // 初始化消息管理器
-            _messageManager = new MessageServiceManager(_chatService);
-
-            return true;
+            return success && AttachExistingClient(client);
         }
 
-        /// <summary>
-        /// 注入已经由 LcuManager 建立好的 LcuClient（不再自己去连）
-        /// </summary>
-        public bool AttachExistingClient(LcuClient client)
+        public bool AttachExistingClient(LcuClient? client)
         {
-            if (client == null)
-            {
-                Debug.WriteLine("[LcuSession] AttachExistingClient: client 为 null");
-                return false;
-            }
-
+            if (client == null) return false;
             try
             {
-                _lcuClient = client;
-
-                // 必须重新创建所有 Service
-                if (_serviceFactory == null)
-                    _serviceFactory = new ServiceFactory();
-
-                InitializeServices();
-
-                _messageManager = new MessageServiceManager(_chatService);
-
-                // 自检
-                if (_gameflowService == null)
-                {
-                    Debug.WriteLine("[LcuSession] 警告：InitializeServices 后 _gameflowService 仍为 null");
-                    return false;
-                }
-
-                Debug.WriteLine("[LcuSession] 已成功注入现有 LcuClient，Services 已就绪");
+                _services = new Services(client);
                 return true;
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[LcuSession] 注入失败: {ex}");
+                Debug.WriteLine($"[LcuSession] 注入失败: {ex.GetType().Name}");
                 return false;
             }
-        }
-
-        /// <summary>
-        /// 初始化所有服务
-        /// </summary>
-        private void InitializeServices()
-        {
-            _gameflowService = _serviceFactory.CreateGameflowService(_lcuClient);
-            _summonerService = _serviceFactory.CreateSummonerService(_lcuClient);
-            _matchService = _serviceFactory.CreateMatchService(_lcuClient);
-            _rankedService = _serviceFactory.CreateRankedService(_lcuClient);
-            _replayService = _serviceFactory.CreateReplayService(_lcuClient);
-            _championSelectService = _serviceFactory.CreateChampionSelectService(_lcuClient, _gameflowService);
-            _chatService = _serviceFactory.CreateChatService(_lcuClient);
-            _championMasteryService = _serviceFactory.CreateChampionMasteryService(_lcuClient);
         }
 
         #region 自动接受对局
@@ -124,7 +75,8 @@ namespace League.Clients
         /// </summary>
         public async Task<bool> AcceptReadyCheckAsync()
         {
-            return await _messageManager.AcceptReadyCheckAsync(_lcuClient);
+            if (_services is not { } services) return false;
+            return await services.Messages.AcceptReadyCheckAsync(services.Client);
         }
 
         #endregion
@@ -136,7 +88,8 @@ namespace League.Clients
         /// </summary>
         public async Task<bool> SendChampSelectMessageAsync(string message)
         {
-            return await _messageManager.SendChampSelectMessageAsync(message);
+            if (_services is not { } services) return false;
+            return await services.Messages.SendChampSelectMessageAsync(message);
         }
 
         /// <summary>
@@ -144,7 +97,8 @@ namespace League.Clients
         /// </summary>
         public async Task<bool> SendInGameMessageAsync(string message)
         {
-            return await _messageManager.SendInGameMessageAsync(message);
+            if (_services is not { } services) return false;
+            return await services.Messages.SendInGameMessageAsync(message);
         }
 
         #endregion
@@ -154,17 +108,19 @@ namespace League.Clients
         /// <summary>
         /// 根据玩家的名称查询返回个人信息
         /// </summary>
-        public async Task<JObject> GetSummonerByNameAsync(string summonerName)
+        public async Task<JObject?> GetSummonerByNameAsync(string summonerName)
         {
-            return await _summonerService.GetSummonerByNameAsync(summonerName);
+            if (_services is not { } services) return null;
+            return await services.Summoner.GetSummonerByNameAsync(summonerName);
         }
 
         /// <summary>
         /// 根据summonerId查询玩家的名称等信息
         /// </summary>
-        public async Task<JObject> GetGameNameBySummonerId(string summonerId)
+        public async Task<JObject?> GetGameNameBySummonerId(string summonerId)
         {
-            return await _summonerService.GetSummonerByIdAsync(summonerId);
+            if (_services is not { } services) return null;
+            return await services.Summoner.GetSummonerByIdAsync(summonerId);
         }
 
         /// <summary>
@@ -172,17 +128,19 @@ namespace League.Clients
         /// </summary>
         /// <param name="puuid"></param>
         /// <returns></returns>
-        public async Task<JObject> GetGameNameByPuuid(string puuid)
+        public async Task<JObject?> GetGameNameByPuuid(string puuid)
         {
-            return await _summonerService.GetSummonerByPuuidAsync(puuid);
+            if (_services is not { } services) return null;
+            return await services.Summoner.GetSummonerByPuuidAsync(puuid);
         }
 
         /// <summary>
         /// 获取当前登录玩家的等级隐私信息
         /// </summary>
-        public async Task<JObject> GetCurrentSummoner()
+        public async Task<JObject?> GetCurrentSummoner()
         {
-            return await _summonerService.GetCurrentSummonerAsync();
+            if (_services is not { } services) return null;
+            return await services.Summoner.GetCurrentSummonerAsync();
         }
 
         /// <summary>
@@ -190,7 +148,8 @@ namespace League.Clients
         /// </summary>
         public async Task<JObject> GetCurrentRankedStatsAsync(string puuid)
         {
-            return await _rankedService.GetCurrentRankedStatsAsync(puuid);
+            if (_services is not { } services) return new JObject();
+            return await services.Ranked.GetCurrentRankedStatsAsync(puuid);
         }
 
         /// <summary>
@@ -200,8 +159,8 @@ namespace League.Clients
         /// <returns></returns>
         public async Task<JArray> GetChampionMasteryAsync(string puuid)
         {
-            if (_championMasteryService == null) return new JArray();
-            return await _championMasteryService.GetChampionMasteryAsync(puuid);
+            if (_services is not { } services) return new JArray();
+            return await services.ChampionMastery.GetChampionMasteryAsync(puuid);
         }
 
         /// <summary>
@@ -255,30 +214,28 @@ namespace League.Clients
         /// <summary>
         /// 获取游戏流程阶段（增加空保护）
         /// </summary>
-        public async Task<string> GetGameflowPhase()
+        public async Task<string?> GetGameflowPhase()
         {
-            if (_gameflowService == null)
-            {
-                Debug.WriteLine("[LcuSession] GetGameflowPhase: _gameflowService 为 null，尚未注入");
-                return null;
-            }
-            return await _gameflowService.GetGameflowPhaseAsync();
+            if (_services is not { } services) return null;
+            return await services.Gameflow.GetGameflowPhaseAsync();
         }
 
         /// <summary>
         /// 获取英雄选择会话信息
         /// </summary>
-        public async Task<JObject> GetChampSelectSession()
+        public async Task<JObject?> GetChampSelectSession()
         {
-            return await _gameflowService.GetChampSelectSessionAsync();
+            if (_services is not { } services) return null;
+            return await services.Gameflow.GetChampSelectSessionAsync();
         }
 
         /// <summary>
         /// 返回完整的游戏信息，包括 queueId！
         /// </summary>
-        public async Task<JObject> GetGameSession()
+        public async Task<JObject?> GetGameSession()
         {
-            return await _gameflowService.GetGameSessionAsync();
+            if (_services is not { } services) return null;
+            return await services.Gameflow.GetGameSessionAsync();
         }
 
         /// <summary>
@@ -286,7 +243,8 @@ namespace League.Clients
         /// </summary>
         public async Task<ReplayDownloadResult> DownloadReplayAsync(long gameId, string contextData = "match-history")
         {
-            return await _replayService.DownloadReplayAsync(gameId, contextData);
+            if (_services is not { } services) return ReplayDownloadResult.Failed;
+            return await services.Replay.DownloadReplayAsync(gameId, contextData);
         }
 
         /// <summary>
@@ -294,7 +252,8 @@ namespace League.Clients
         /// </summary>
         public async Task<bool> PlayReplayAsync(long gameId, string contextData = "match-history")
         {
-            return await _replayService.PlayReplayAsync(gameId, contextData);
+            if (_services is not { } services) return false;
+            return await services.Replay.PlayReplayAsync(gameId, contextData);
         }
 
         /// <summary>
@@ -302,7 +261,8 @@ namespace League.Clients
         /// </summary>
         public async Task<bool> AutoDeclareIntentAsync(List<PreliminaryHero> preSelectedHeroes)
         {
-            return await _championSelectService.AutoDeclareIntentAsync(preSelectedHeroes);
+            if (_services is not { } services) return false;
+            return await services.ChampionSelect.AutoDeclareIntentAsync(preSelectedHeroes);
         }
 
         /// <summary>
@@ -310,7 +270,8 @@ namespace League.Clients
         /// </summary>
         public Task<bool> TryApplyPreferredSkinAsync(int championId,int skinId,int? lastAppliedSkinId = null)
         {
-            return _championSelectService.TryApplyPreferredSkinAsync(championId, skinId, lastAppliedSkinId);
+            if (_services is not { } services) return Task.FromResult(false);
+            return services.ChampionSelect.TryApplyPreferredSkinAsync(championId, skinId, lastAppliedSkinId);
         }
 
         /// <summary>
@@ -318,31 +279,35 @@ namespace League.Clients
         /// </summary>
         public async Task AutoSwapToHighestPriorityAsync(List<PreliminaryHero> preSelectedHeroes)
         {
-            await _championSelectService.AutoSwapToHighestPriorityAsync(preSelectedHeroes);
+            if (_services is not { } services) return;
+            await services.ChampionSelect.AutoSwapToHighestPriorityAsync(preSelectedHeroes);
         }
 
         /// <summary>
         /// 查询历史战绩，带分页
         /// </summary>
-        public async Task<JArray> FetchMatchesWithRetry(string puuid, int begIndex, int endIndex, bool isPreheat = false)
+        public async Task<JArray?> FetchMatchesWithRetry(string puuid, int begIndex, int endIndex, bool isPreheat = false)
         {
-            return await _matchService.FetchMatchesWithRetryAsync(puuid, begIndex, endIndex, isPreheat);
+            if (_services is not { } services) return null;
+            return await services.Match.FetchMatchesWithRetryAsync(puuid, begIndex, endIndex, isPreheat);
         }
 
         /// <summary>
         /// 查询历史战绩，不分页，默认返回20局记录
         /// </summary>
-        public async Task<JArray> FetchLatestMatches(string puuid, bool isPreheat = false)
+        public async Task<JArray?> FetchLatestMatches(string puuid, bool isPreheat = false)
         {
-            return await _matchService.FetchLatestMatchesAsync(puuid, isPreheat);
+            if (_services is not { } services) return null;
+            return await services.Match.FetchLatestMatchesAsync(puuid, isPreheat);
         }
 
         /// <summary>
         /// 获取历史战绩详情信息
         /// </summary>
-        public async Task<JObject> GetFullMatchByGameIdAsync(long gameId)
+        public async Task<JObject?> GetFullMatchByGameIdAsync(long gameId)
         {
-            return await _matchService.GetFullMatchByGameIdAsync(gameId);
+            if (_services is not { } services) return null;
+            return await services.Match.GetFullMatchByGameIdAsync(gameId);
         }
 
         #endregion
@@ -352,49 +317,49 @@ namespace League.Clients
         /// <summary>
         /// 获取召唤师服务实例
         /// </summary>
-        public SummonerService GetSummonerService()
+        public SummonerService? GetSummonerService()
         {
-            return _summonerService;
+            return _services?.Summoner;
         }
 
         /// <summary>
         /// 获取对战记录服务实例
         /// </summary>
-        public MatchService GetMatchService()
+        public MatchService? GetMatchService()
         {
-            return _matchService;
+            return _services?.Match;
         }
 
         /// <summary>
         /// 获取排位服务实例
         /// </summary>
-        public RankedService GetRankedService()
+        public RankedService? GetRankedService()
         {
-            return _rankedService;
+            return _services?.Ranked;
         }
 
         /// <summary>
         /// 获取游戏流程服务实例
         /// </summary>
-        public GameflowService GetGameflowService()
+        public GameflowService? GetGameflowService()
         {
-            return _gameflowService;
+            return _services?.Gameflow;
         }
 
         /// <summary>
         /// 获取回放服务实例
         /// </summary>
-        public ReplayService GetReplayService()
+        public ReplayService? GetReplayService()
         {
-            return _replayService;
+            return _services?.Replay;
         }
 
         /// <summary>
         /// 获取英雄选择服务实例
         /// </summary>
-        public ChampionSelectService GetChampionSelectService()
+        public ChampionSelectService? GetChampionSelectService()
         {
-            return _championSelectService;
+            return _services?.ChampionSelect;
         }
 
         #endregion
@@ -404,8 +369,9 @@ namespace League.Clients
         /// </summary>
         public void Dispose()
         {
-            _connectionManager?.Dispose();
-            _lcuClient?.HttpClient?.Dispose();
+            _connectionManager.Dispose();
+            _services?.Client.HttpClient.Dispose();
+            _services = null;
         }
     }
 }

@@ -667,10 +667,11 @@ internal static class DeepSeekHashV1
 
     private static void KeccakF23(Span<ulong> A)
     {
+        Span<ulong> C = stackalloc ulong[5];
+        Span<ulong> D = stackalloc ulong[5];
+        Span<ulong> row = stackalloc ulong[5];
         for (int round = 1; round < 24; round++)
         {
-            Span<ulong> C = stackalloc ulong[5];
-            Span<ulong> D = stackalloc ulong[5];
             for (int x = 0; x < 5; x++)
                 C[x] = A[x] ^ A[x + 5] ^ A[x + 10] ^ A[x + 15] ^ A[x + 20];
             for (int x = 0; x < 5; x++)
@@ -691,7 +692,7 @@ internal static class DeepSeekHashV1
 
             for (int y = 0; y < 5; y++)
             {
-                Span<ulong> tmp = stackalloc ulong[5];
+                Span<ulong> tmp = row;
                 for (int x = 0; x < 5; x++)
                     tmp[x] = A[x + 5 * y];
                 for (int x = 0; x < 5; x++)

@@ -7,18 +7,17 @@ namespace League.Clients
     /// </summary>
     public class LcuConnectionManager
     {
-        private LcuConnector _connector;
-        private LcuClient _lcuClient;
+        private LcuClient? _lcuClient;
 
-        public LcuClient Client => _lcuClient;
+        public LcuClient? Client => _lcuClient;
 
-        public async Task<(bool success, LcuClient client)> InitializeAsync()
+        public async Task<(bool success, LcuClient? client)> InitializeAsync()
         {
-            _connector = new LcuConnector();
+            var connector = new LcuConnector();
 
-            var (success, port, token) = await _connector.InitializeAsync();
+            var (success, port, token) = await connector.InitializeAsync();
 
-            if (!success)
+            if (!success || port == null || token == null)
             {
                 Debug.WriteLine("[LCU] 连接初始化失败");
                 return (false, null);
@@ -26,14 +25,17 @@ namespace League.Clients
 
             try
             {
-                _lcuClient = new LcuClient(port, token);
+                var candidate = new LcuClient(port, token);
 
                 // 测试连接
-                if (await TestConnectionAsync())
+                if (await TestConnectionAsync(candidate))
                 {
+                    _lcuClient?.HttpClient.Dispose();
+                    _lcuClient = candidate;
                     Debug.WriteLine("[LCU] 初始化成功，已连接 LCU API");
-                    return (true, _lcuClient);
+                    return (true, candidate);
                 }
+                candidate.HttpClient.Dispose();
 
                 return (false, null);
             }
@@ -44,12 +46,12 @@ namespace League.Clients
             }
         }
 
-        private async Task<bool> TestConnectionAsync()
+        private static async Task<bool> TestConnectionAsync(LcuClient client)
         {
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var response = await _lcuClient.GetAsync("/lol-summoner/v1/current-summoner");
+                using var response = await client.HttpClient.GetAsync("/lol-summoner/v1/current-summoner", cts.Token);
 
                 if (response.IsSuccessStatusCode)
                 {

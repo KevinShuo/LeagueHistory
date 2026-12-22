@@ -185,14 +185,14 @@ namespace League.Models
         }
 
         #region 版本号相关（保持不变）
-        private static async Task<string> GetCachedDdragonVersionAsync()
+        private static async Task<string?> GetCachedDdragonVersionAsync()
         {
             try
             {
                 if (File.Exists(VersionCachePath))
                 {
                     var version = await File.ReadAllTextAsync(VersionCachePath);
-                    return version?.Trim();
+                    return version.Trim();
                 }
             }
             catch (Exception ex)

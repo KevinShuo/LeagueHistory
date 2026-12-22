@@ -1,0 +1,161 @@
+using League.Controls;
+using W = System.Windows;
+using Media = System.Windows.Media;
+using ImageBox = System.Windows.Controls.Image;
+using BitmapImage = System.Windows.Media.Imaging.BitmapImage;
+
+namespace League.Insights;
+
+internal sealed partial class JournalView : System.Windows.Controls.UserControl
+{
+    private readonly FormMain owner;
+    private readonly Archive db;
+    private readonly Action<string> navigate;
+    private Profile? profile;
+    private ArchiveData data = ArchiveData.Empty;
+    private int result;
+    private bool? previousTheme;
+    private int assetCount;
+
+    internal JournalView(FormMain owner,Archive db,Action<string> navigate)
+    {
+        this.owner = owner;
+        this.db = db;
+        this.navigate = navigate;
+        InitializeComponent();
+    }
+
+    private sealed record Icon(int Id,bool Rune,string Title,string Mark);
+    private sealed record Entry(ResultRow Result,string Hero,string Rank)
+    {
+        private Icon[]? icons;
+        public Icon[] Icons => icons ??= Equipment(G);
+        private Game G => Result.Match;
+        public string Initial => Hero.Length == 0 ? "?" : Hero[..1];
+        public string Mode => $"{G.Mode} · {G.Role}";
+        public string Outcome => $"{Result.Result}    {G.Seconds/60}:{G.Seconds%60:00}";
+        public string When => G.At.ToString("MM-dd  HH:mm");
+        public string Extra => G.Participation is double p ? $"参团  {p:P0}" :
+            G.CsMin is double cs ? $"分均补刀  {cs:F1}" : "出装未记录";
+        public W.Visibility InfoVisible => Icons.Length == 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
+        public W.Visibility IconsVisible => Icons.Length == 0 ? W.Visibility.Collapsed : W.Visibility.Visible;
+        public string Rate => $"{G.Kda:0.00} KDA";
+    }
+
+    internal void Present(Profile? current,ArchiveData next)
+    {
+        bool changed = profile?.Key != current?.Key;
+        var assets = FormMain.Globals.resLoading;
+        int available = assets.Champions.Champions.Count + assets.Items.Items.Count + assets.Runes.Runes.Count;
+        bool rebuild = changed || previousTheme != owner.NightMode || assetCount != available ||
+            (current != null && !ReferenceEquals(data,next));
+        assetCount = available;
+        previousTheme = owner.NightMode;
+        profile = current;
+        data = current == null ? ArchiveData.Empty : next;
+        var dark = owner.NightMode;
+        void Tint(string key,Color c) => Resources[key] = new Media.SolidColorBrush(Media.Color.FromRgb(c.R,c.G,c.B));
+        Tint("CanvasBrush",ThemeDrawing.Background(dark));
+        Tint("TileBrush",ThemeDrawing.Card(dark));
+        Tint("DimBrush",ThemeDrawing.Hint(dark));
+        Tint("AccentBrush",dark ? ThemeDrawing.Gold : ThemeDrawing.Bronze);
+        Tint("InkBrush",ThemeDrawing.Text(dark));
+        Tint("LineBrush",ThemeDrawing.Line(dark));
+        var scale = Math.Clamp(owner.GetAppConfig().ReadingScale,90,115)/100d;
+        if (LayoutTransform is not Media.ScaleTransform transform || transform.ScaleX != scale)
+            LayoutTransform = new Media.ScaleTransform(scale,scale);
+        if (!rebuild) return;
+        if (changed) Reset(this,new W.RoutedEventArgs()); else Render();
+    }
+
+    private static Icon[] Equipment(Game g)
+    {
+        var assets = FormMain.Globals.resLoading;
+        var icons = new List<Icon>();
+        if (g.Keystone > 0) icons.Add(new(g.Keystone,true,assets.GetRuneById(g.Keystone)?.name ?? $"基石符文 #{g.Keystone}","符"));
+        foreach (var token in (g.Build ?? "").Split(',').Take(7))
+            if (int.TryParse(token,out int id) && id > 0)
+            {
+                string name = assets.GetItemById(id)?.Name ?? "";
+                icons.Add(new(id,false,name.Length == 0 ? $"装备 #{id}" : name,name.Length > 0 ? name[..1] : "·"));
+            }
+        return icons.ToArray();
+    }
+
+    private void Render()
+    {
+        if (Rows == null) return;
+        var terms = Filter.Text.Split(' ',StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var ranks = data.Ranks.GroupBy(r => (r.At.Date,r.Queue)).ToDictionary(g => g.Key,g => g.Last().Label);
+        var records = new List<Entry>();
+        foreach (var game in data.Games)
+        {
+            if (result != 0 && game.Win != (result == 1)) continue;
+            string hero = FormMain.Globals.resLoading.GetChampionById(game.ChampionId)?.Name ?? game.Hero;
+            if (terms.Length > 0)
+            {
+                string words = $"{hero} {game.Hero} {game.Mode} {game.Role} {game.At:yyyy-MM-dd} {game.Patch}";
+                if (!terms.All(term => words.Contains(term,StringComparison.OrdinalIgnoreCase))) continue;
+            }
+            string note = ranks.TryGetValue((game.At.Date,game.Queue),out var rank) ? $"当日记录 · {rank}" :
+                !string.IsNullOrEmpty(game.Patch) ? $"版本  {game.Patch}" : "无当日段位记录";
+            records.Add(new(new(game,owner.NightMode),hero,note));
+        }
+        Rows.ItemsSource = records;
+        if (records.Count > 0) Rows.ScrollIntoView(records[0]);
+        var wins = records.Count(r => r.Result.Match.Win);
+        Summary.Text = $"{profile?.Label ?? "本地档案"}     ·     {records.Count} 场     {wins} 胜   {records.Count-wins} 负";
+        Empty.Text = data.Games.Count == 0 ? "还没有本地对局。请在「同步与收藏」中选择账号并同步。" : "没有符合条件的对局，试试重置筛选。";
+        Empty.Visibility = records.Count == 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
+        Placeholder.Visibility = Filter.Text.Length == 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
+        Result.Content = result switch { 1 => "仅看胜利", 2 => "仅看失败", _ => "全部结果" };
+    }
+
+    private void Cycle(object sender,W.RoutedEventArgs e) { result = (result+1)%3; Render(); }
+    private void Search(object sender,System.Windows.Controls.TextChangedEventArgs e) => Render();
+    private void Reset(object sender,W.RoutedEventArgs e)
+    {
+        result = 0;
+        if (Filter.Text.Length == 0) Render(); else Filter.Clear();
+    }
+    private void More(object sender,W.RoutedEventArgs e) => navigate("tools");
+    private void CoachClick(object sender,W.RoutedEventArgs e) => Coach.Show(owner,data.Games);
+    private void Open(object sender,W.RoutedEventArgs e)
+    {
+        if (sender is W.FrameworkElement { DataContext:Entry entry } && profile != null)
+            Review.Show(owner,entry.Result.Match,data.Games,owner.Live(profile),db,profile);
+    }
+
+    private void LoadIcon(object sender,W.RoutedEventArgs e) => Load((ImageBox)sender);
+    private void IconChanged(object sender,W.DependencyPropertyChangedEventArgs e) => Load((ImageBox)sender);
+    private static async void Load(ImageBox view)
+    {
+        view.Source = null;
+        object row = view.DataContext;
+        if (!view.IsLoaded || row is not (Entry or Icon)) return;
+        try
+        {
+            var assets = FormMain.Globals.resLoading;
+            using var image = row switch
+            {
+                Entry entry => await assets.GetChampionIconAsync(entry.Result.Match.ChampionId),
+                Icon { Rune:true } rune => (await assets.GetRuneInfoAsync(rune.Id)).image,
+                Icon item => (await assets.GetItemInfoAsync(item.Id)).image,
+                _ => null
+            };
+            if (image == null || !ReferenceEquals(view.DataContext,row) || !view.IsLoaded) return;
+            using var stream = new MemoryStream();
+            image.Save(stream,System.Drawing.Imaging.ImageFormat.Png);
+            stream.Position = 0;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 96;
+            bmp.StreamSource = stream;
+            bmp.EndInit();
+            bmp.Freeze();
+            view.Source = bmp;
+        }
+        catch (Exception error) { Infrastructure.AppEvents.Failed("journal.icon",error); }
+    }
+}

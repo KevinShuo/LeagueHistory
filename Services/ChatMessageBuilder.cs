@@ -131,7 +131,7 @@ namespace League.Services
             string behavior = b?.BehaviorSummary ?? "";
 
             // 没有特征 → 只显示胜率
-            if (string.IsNullOrEmpty(behavior))
+            if (b == null || string.IsNullOrEmpty(behavior))
                 return baseStr;
 
             // 有特征 → 显示次数 + 特征
@@ -160,7 +160,7 @@ namespace League.Services
             string behavior = b?.BehaviorSummary ?? "";
 
             // 没有特征 → 只显示胜率
-            if (string.IsNullOrEmpty(behavior))
+            if (b == null || string.IsNullOrEmpty(behavior))
                 return baseStr;
 
             // 有特征 → 显示次数 + 特征

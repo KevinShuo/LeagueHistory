@@ -1,7 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Security;
+using League.Infrastructure;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
@@ -12,28 +12,28 @@ namespace League.Clients
     /// </summary>
     public class SgpSession
     {
-        private HttpClient _lcuClient;
-        private string _accessToken;
-        private string _entitlementsToken;
-        private string _puuid;
-        private string _summonerId;
-        private string _sgpUrl;
-        private string _leagueSessionToken;
+        private HttpClient? _lcuClient;
+        private string? _accessToken;
+        private string? _entitlementsToken;
+        private string? _puuid;
+        private string? _summonerId;
+        private string? _sgpUrl;
+        private string? _leagueSessionToken;
 
-        private string _sgpServerId;
-        public string SgpServerId => _sgpServerId;
+        private string? _sgpServerId;
+        public string SgpServerId => _sgpServerId ?? "";
         public bool IsReady => !string.IsNullOrEmpty(_sgpUrl) && !string.IsNullOrEmpty(_accessToken);
 
         // 全局复用一个 SGP HttpClient（线程安全）
         private static readonly HttpClient _sharedSgpClient = CreateSharedSgpClient();
 
         // 国服 SGP 对并发敏感：最多同时 2 个请求
-        private static readonly SemaphoreSlim _sgpLimiter = new(2, 2);
+        private static readonly League.Infrastructure.RequestQueue _sgpLimiter = new(2);
 
         // 单次请求超时（秒）—— 比原来的 30 更合理，失败快速重试
         private const int RequestTimeoutSeconds = 12;
 
-        private static bool IsTencentHost(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.EndsWith(".lol.qq.com", StringComparison.OrdinalIgnoreCase);
+        private static bool IsTencentHost(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.EndsWith(".lol.qq.com", StringComparison.OrdinalIgnoreCase);
 
         private static HttpClient CreateSharedSgpClient()
         {
@@ -43,10 +43,7 @@ namespace League.Clients
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
                 MaxConnectionsPerServer = 8,
                 ConnectTimeout = TimeSpan.FromSeconds(5),
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    RemoteCertificateValidationCallback = (_, _, _, _) => true
-                }
+                AllowAutoRedirect = false
             };
 
             var client = new HttpClient(handler)
@@ -70,11 +67,14 @@ namespace League.Clients
         /// <param name="lcu"></param>
         /// <param name="sgpServerId">来自 LcuManager，可为 null（会尝试 LCU 补全或动态解析）</param>
         /// <returns></returns>
-        /// <exception cref="ArgumentNullException"></exception>
-        public async Task<bool> InitSgpAsync(HttpClient lcu, string sgpServerId = null)
+        public async Task<bool> InitSgpAsync(HttpClient? lcu, string? sgpServerId = null)
         {
-            _lcuClient = lcu ?? throw new ArgumentNullException(nameof(lcu));
+            CancelQueries();
+            _sgpUrl = null;
+            _accessToken = null;
+            _lcuClient = lcu;
             _sgpServerId = sgpServerId;
+            if (lcu == null) return false;
 
             if (!await LoadSessionAsync()) return false;
             if (!await LoadEntitlementsTokenAsync()) return false;
@@ -175,7 +175,7 @@ namespace League.Clients
             return false;
         }
 
-        private static bool IsInvalidSgpServerId(string id)
+        private static bool IsInvalidSgpServerId(string? id)
         {
             if (string.IsNullOrWhiteSpace(id)) return true;
             if (string.Equals(id, "TENCENT", StringComparison.OrdinalIgnoreCase)) return true;
@@ -189,14 +189,14 @@ namespace League.Clients
         /// </summary>
         private async Task<string?> TryResolveSgpServerIdFromLcuAsync()
         {
+            if (_lcuClient == null) return null;
             try
             {
                 // ① region-locale：外服常用；国服通常只有 region=TENCENT，没有子区
-                var resp = await _lcuClient.GetAsync("/riotclient/region-locale");
-                if (resp.IsSuccessStatusCode)
+                using var locale = await _lcuClient.GetAsync("/riotclient/region-locale");
+                if (locale.IsSuccessStatusCode)
                 {
-                    string raw = await resp.Content.ReadAsStringAsync();
-                    Debug.WriteLine($"[SGP] region-locale raw: {raw}");
+                    string raw = await locale.Content.ReadAsStringAsync();
 
                     var obj = JObject.Parse(raw);
                     string? region = obj["region"]?.ToString();
@@ -217,11 +217,10 @@ namespace League.Clients
                 }
 
                 // ② session + JWT（国服主路径）
-                resp = await _lcuClient.GetAsync("lol-login/v1/session");
+                using var resp = await _lcuClient.GetAsync("lol-login/v1/session");
                 if (resp.IsSuccessStatusCode)
                 {
                     string raw = await resp.Content.ReadAsStringAsync();
-                    Debug.WriteLine($"[SGP] session raw: {raw}");
 
                     var obj = JObject.Parse(raw);
 
@@ -326,7 +325,8 @@ namespace League.Clients
 
         public async Task<bool> LoadSessionAsync()
         {
-            HttpResponseMessage resp = await _lcuClient.GetAsync("lol-login/v1/session");
+            if (_lcuClient == null) return false;
+            using HttpResponseMessage resp = await _lcuClient.GetAsync("lol-login/v1/session");
             if (!resp.IsSuccessStatusCode) return false;
 
             JObject obj = JObject.Parse(await resp.Content.ReadAsStringAsync());
@@ -339,10 +339,12 @@ namespace League.Clients
 
         public async Task<bool> LoadEntitlementsTokenAsync()
         {
-            HttpResponseMessage resp = await _lcuClient.GetAsync("entitlements/v1/token");
+            if (_lcuClient is not { } client) return false;
+            using HttpResponseMessage resp = await client.GetAsync("entitlements/v1/token");
             if (!resp.IsSuccessStatusCode) return false;
 
             JObject obj = JObject.Parse(await resp.Content.ReadAsStringAsync());
+            if (!ReferenceEquals(client,_lcuClient)) return false;
             _accessToken = obj["accessToken"]?.ToString();
             _entitlementsToken = obj["token"]?.ToString();
 
@@ -354,9 +356,10 @@ namespace League.Clients
         /// 国服：PlayerPreferences.ServiceEndpoint 即战绩 SGP。
         /// Riot 服：该项常是偏好服务，查战绩会 403；改用 client_settings.player_platform_edge.url。
         /// </summary>
-        public async Task<string> LoadSgpEndpointAsync()
+        public async Task<string?> LoadSgpEndpointAsync()
         {
-            string configured = await LoadConfiguredEndpointAsync();
+            if (_lcuClient == null) return null;
+            string? configured = await LoadConfiguredEndpointAsync();
 
             // 国服：直接用配置里的 qq.com 地址
             if (IsTencentHost(configured))
@@ -366,8 +369,8 @@ namespace League.Clients
             }
 
             // 外服：优先 player_platform_edge（日服已验证）
-            string edge = await LoadPlatformEdgeAsync();
-            string chosen = edge ?? configured;
+            string? edge = await LoadPlatformEdgeAsync();
+            string? chosen = edge ?? configured;
             Debug.WriteLine($"[SGP] 战绩服务地址: {chosen} (edge={edge}, configured={configured})");
             return chosen;
         }
@@ -375,8 +378,9 @@ namespace League.Clients
         /// <summary>
         /// lol.client_settings → player_platform_edge.url
         /// </summary>
-        private async Task<string> LoadPlatformEdgeAsync()
+        private async Task<string?> LoadPlatformEdgeAsync()
         {
+            if (_lcuClient == null) return null;
             try
             {
                 using HttpResponseMessage resp = await _lcuClient.GetAsync(
@@ -388,7 +392,7 @@ namespace League.Clients
                 // Debug.WriteLine($"[SGP] client_settings raw: {raw}");
 
                 JObject settings = JObject.Parse(raw);
-                string platformEdge = settings["player_platform_edge"]?["url"]?.ToString();
+                string? platformEdge = settings["player_platform_edge"]?["url"]?.ToString();
                 if (string.IsNullOrEmpty(platformEdge)) return null;
 
                 platformEdge = platformEdge.TrimEnd('/');
@@ -405,21 +409,22 @@ namespace League.Clients
         /// <summary>
         /// 原逻辑：namespaces 里的 ServiceEndpoint / CapOrdersUrl
         /// </summary>
-        private async Task<string> LoadConfiguredEndpointAsync()
+        private async Task<string?> LoadConfiguredEndpointAsync()
         {
+            if (_lcuClient == null) return null;
             try
             {
-                HttpResponseMessage resp = await _lcuClient.GetAsync("lol-platform-config/v1/namespaces");
+                using HttpResponseMessage resp = await _lcuClient.GetAsync("lol-platform-config/v1/namespaces");
                 if (!resp.IsSuccessStatusCode) return null;
 
                 string json = await resp.Content.ReadAsStringAsync();
                 JObject obj = JObject.Parse(json);
 
-                string sgpUrl = obj["PlayerPreferences"]?["ServiceEndpoint"]?.ToString();
+                string? sgpUrl = obj["PlayerPreferences"]?["ServiceEndpoint"]?.ToString();
 
                 if (string.IsNullOrEmpty(sgpUrl))
                 {
-                    string capUrl = obj["LcuPurchaseWidget"]?["CapOrdersUrl"]?.ToString();
+                    string? capUrl = obj["LcuPurchaseWidget"]?["CapOrdersUrl"]?.ToString();
                     if (!string.IsNullOrEmpty(capUrl))
                     {
                         var match = Regex.Match(capUrl, @"(https?://[^/]+)");
@@ -441,13 +446,37 @@ namespace League.Clients
             return null;
         }
 
-        public async Task<JArray> SgpFetchLatestMatches(
-        string puuid,
-        int startIndex = 0,
-        int count = 19,
-        string tag = null)
+        private readonly SharedRequests<(CancellationToken,string,int,int,string),JArray?> pending = new();
+        private CancellationTokenSource session = new();
+        internal void CancelQueries()
         {
-            if (string.IsNullOrWhiteSpace(_sgpUrl))
+            var old = Interlocked.Exchange(ref session,new CancellationTokenSource());
+            old.Cancel();
+        }
+
+        public async Task<JArray?> SgpFetchLatestMatches(string puuid,int startIndex = 0,int count = 19,string? tag = null)
+        {
+            var token = Volatile.Read(ref session).Token;
+            try
+            {
+                var result = await pending.Get((token,puuid,startIndex,count,tag ?? ""),
+                    () => Fetch(puuid,startIndex,count,tag,token));
+                return token.IsCancellationRequested ? null : (JArray?)result?.DeepClone();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        }
+
+        internal async Task<JArray?> FetchArchiveAsync(string puuid,int index,int count,CancellationToken cancellation)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(Volatile.Read(ref session).Token,cancellation);
+            var result = await Fetch(puuid,index,count,null,linked.Token);
+            linked.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+
+        private async Task<JArray?> Fetch(string puuid,int startIndex,int count,string? tag,CancellationToken token)
+        {
+            if (!Uri.TryCreate(_sgpUrl,UriKind.Absolute,out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps)
             {
                 Debug.WriteLine("❌ _sgpUrl 为空");
                 return null; // 配置/初始化失败，视为不可用
@@ -467,16 +496,18 @@ namespace League.Clients
 
             for (int attempt = 1; attempt <= 3; attempt++)
             {
-                await _sgpLimiter.WaitAsync();
+                await _sgpLimiter.WaitAsync(startIndex == 0 && count < 50,token);
+                var started = Stopwatch.GetTimestamp();
                 try
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Get, fullUrl);
                     request.Headers.Authorization =
                         new AuthenticationHeaderValue("Bearer", _accessToken);
 
-                    Debug.WriteLine($"SGP 请求地址: {fullUrl} (尝试 {attempt}/3)");
+                    token.ThrowIfCancellationRequested();
 
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(RequestTimeoutSeconds));
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    cts.CancelAfter(TimeSpan.FromSeconds(RequestTimeoutSeconds));
                     var watch = Stopwatch.StartNew();
                     using HttpResponseMessage response =
                         await _sharedSgpClient.SendAsync(request, cts.Token);
@@ -494,7 +525,7 @@ namespace League.Clients
                         return games ?? new JArray();
                     }
 
-                    string errorContent = await response.Content.ReadAsStringAsync();
+                    token.ThrowIfCancellationRequested();
                     //Debug.WriteLine($"请求失败: {response.StatusCode} - {errorContent}");
 
                     // 401/403 再刷新 token
@@ -506,8 +537,9 @@ namespace League.Clients
                             return null;
                         }
                     }
-                    // 5xx / 503 等服务器错误：继续重试，最后仍失败则返回 null
+                    else if ((int)response.StatusCode < 500 && (int)response.StatusCode != 429) return null;
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (TaskCanceledException tce)
                 {
                     Debug.WriteLine($"SGP 查询超时（尝试 {attempt}/3）: {tce.Message}");
@@ -523,12 +555,12 @@ namespace League.Clients
                 finally
                 {
                     _sgpLimiter.Release();
+                    League.Infrastructure.RuntimeMetrics.Request(Stopwatch.GetElapsedTime(started));
                 }
 
                 if (attempt < 3)
                 {
-                    await LoadEntitlementsTokenAsync();
-                    await Task.Delay(400 * attempt);
+                    await Task.Delay(400 * attempt,token);
                 }
             }
 

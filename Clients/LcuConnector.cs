@@ -14,14 +14,14 @@ namespace League.Clients
         /// <summary>
         /// 初始化 LCU 连接
         /// </summary>
-        public async Task<(bool success, string port, string token)> InitializeAsync()
+        public async Task<(bool success, string? port, string? token)> InitializeAsync()
         {
             for (int i = 0; i < MaxRetryCount; i++)
             {
                 if (ProcessCommandLineHelper.TryFindLcuCredentials(
-                        out string port, out string token, out _, out _, out int pid))
+                        out var port, out var token, out _, out _, out int pid))
                 {
-                    Debug.WriteLine($"[LCU] 找到参数 → PID={pid}, Port={port}, Token={token}");
+                    Debug.WriteLine($"[LCU] 找到参数 → PID={pid}, Port={port}");
                     return (true, port, token);
                 }
 

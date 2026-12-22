@@ -1,9 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<OutputType>WinExe</OutputType>
-		<TargetFramework>net8.0-windows</TargetFramework>
+		<Version>1.1.5</Version>
+		<TargetFramework>net10.0-windows</TargetFramework>
 		<Nullable>enable</Nullable>
+		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
 		<UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<ApplicationIcon>favicon.ico</ApplicationIcon>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
@@ -11,12 +14,16 @@
 
 	<ItemGroup>
 	  <Content Include="favicon.ico" />
+      <Compile Remove="Tests/**/*.cs" />
+      <InternalsVisibleTo Include="League.Tests" />
+      <AssemblyMetadata Include="ReleasePublisher" Value="$(ReleasePublisher)" />
+      <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-		<PackageReference Include="System.Management" Version="9.0.4" />
+		<PackageReference Include="System.Management" Version="10.0.13" />
 	</ItemGroup>
 
 	<!-- 资源文件配置（保持不变） -->
@@ -51,4 +58,8 @@
 	  </None>
 	</ItemGroup>
 
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+  </ItemGroup>
 </Project>

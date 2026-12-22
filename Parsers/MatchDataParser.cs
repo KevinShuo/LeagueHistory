@@ -10,21 +10,24 @@ namespace League.Parsers
     /// </summary>
     public class MatchDataParser
     {
-        public PlayerMatchInfo ParsePlayerMatchInfo(string puuid, JArray matches)
+        public PlayerMatchInfo ParsePlayerMatchInfo(string puuid, JArray? matches)
         {
-            var result = new PlayerMatchInfo();
-            if (matches == null || matches.Count == 0)
+            var result = new PlayerMatchInfo { Samples = Insights.Game.Read(matches, puuid) };
+            if (matches == null || matches.Count == 0 || !Insights.Game.Known(puuid))
             {
                 Debug.WriteLine("matches 数据为空");
                 return result;
             }
 
-            try
+            var seen = new HashSet<long>();
+            foreach (var match in matches.OfType<JObject>())
             {
-                foreach (JObject match in matches.Cast<JObject>())
+                try
                 {
                     JObject gameJson = match["json"] as JObject ?? match;
-                    if (gameJson == null || gameJson["gameId"]?.Value<long>() == 0)
+                    gameJson = gameJson["info"] as JObject ?? gameJson;
+                    long id = gameJson.Value<long>("gameId");
+                    if (id <= 0 || !seen.Add(id))
                         continue;
 
                     var participant = FindParticipant(gameJson, puuid);
@@ -32,10 +35,10 @@ namespace League.Parsers
 
                     ProcessMatchData(result, gameJson, participant);
                 }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"解析比赛数据异常: {ex.Message}");
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"解析比赛数据异常: {ex.GetType().Name}");
+                }
             }
 
             return result;
@@ -64,8 +67,8 @@ namespace League.Parsers
                        ?? 0;
 
             int durationMinutes = gameDurationSeconds > 0 ? gameDurationSeconds / 60 : 0;
-            bool gameEndedInSurrender = gameJson["gameEndedInSurrender"]?.Value<bool>() ?? false;
-            bool gameEndedInEarlySurrender = gameJson["gameEndedInEarlySurrender"]?.Value<bool>() ?? false;
+            bool gameEndedInSurrender = participant.Value<bool?>("gameEndedInSurrender") ?? gameJson.Value<bool?>("gameEndedInSurrender") ?? false;
+            bool gameEndedInEarlySurrender = participant.Value<bool?>("gameEndedInEarlySurrender") ?? gameJson.Value<bool?>("gameEndedInEarlySurrender") ?? false;
 
             int missingPings = participant["enemyMissingPings"]?.Value<int>() ?? 0;
             int visionPings = participant["enemyVisionPings"]?.Value<int>() ?? 0;
@@ -114,10 +117,10 @@ namespace League.Parsers
             CacheChampionIcon(championName, championId, result.HeroIcons);
         }
 
-        private JObject FindParticipant(JObject gameJson, string puuid)
+        private JObject? FindParticipant(JObject gameJson, string puuid)
         {
             var participants = gameJson["participants"] as JArray;
-            return participants?.Cast<JObject>()
+            return participants?.OfType<JObject>()
                 .FirstOrDefault(p => p["puuid"]?.ToString() == puuid);
         }
 
@@ -144,7 +147,7 @@ namespace League.Parsers
             }
 
             // 3. 尝试 gameMode 字段
-            string gameModeStr = gameJson["gameMode"]?.ToString();
+            var gameModeStr = gameJson["gameMode"]?.ToString();
             if (!string.IsNullOrEmpty(gameModeStr))
             {
                 return GameMod.GetModeName(queueId, gameModeStr);
@@ -292,13 +295,15 @@ namespace League.Parsers
         private void CacheChampionIcon(string championName, int championId, ImageList heroIcons)
         {
             string cleanName = championName.Replace(" ", "").Replace("'", "");
+            if (championId <= 0 || string.IsNullOrWhiteSpace(cleanName)) return;
             if (!MatchQueryProcessor._imageCache.TryGetValue(cleanName, out var image))
             {
                 image = Globals.resLoading.GetChampionIconAsync(championId).GetAwaiter().GetResult();
+                if (image == null) return;
                 MatchQueryProcessor._imageCache.TryAdd(cleanName, image);
             }
 
-            if (image != null && !heroIcons.Images.ContainsKey(cleanName))
+            if (!heroIcons.Images.ContainsKey(cleanName))
             {
                 heroIcons.Images.Add(cleanName, image);
             }

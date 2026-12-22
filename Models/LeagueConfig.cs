@@ -4,6 +4,12 @@ namespace League.Models
 {
     public class LeagueConfig
     {
+        public string AccentColor { get; set; } = "鎏金";
+        public int ArtworkBrightness { get; set; } = 90;
+        public int ReadingScale { get; set; } = 100;
+        public bool EnableMotion { get; set; } = true;
+        public bool CompactRail { get; set; }
+        public string Theme { get; set; } = "深色";
         /// <summary>
         /// 游戏结束后自动退出并返回客户端
         /// </summary>

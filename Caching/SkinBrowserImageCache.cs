@@ -1,141 +1,148 @@
-﻿using System.Collections.Concurrent;
+using League.ChampionSkin;
+using System.Drawing.Imaging;
 
-namespace League.Caching
+namespace League.Caching;
+
+// The UI only borrows an image for the duration of one paint. Loading/decoding runs off the UI thread.
+internal sealed class SkinBrowserImageCache(HttpClient http, Action repaint) : IDisposable
 {
-    /// <summary>
-    /// 皮肤浏览器专用：图片只解码一次，由缓存统一释放。
-    /// 支持多线程 GetOrLoad（Parallel / ThreadPool）。
-    /// </summary>
-    public sealed class SkinBrowserImageCache : IDisposable
+    internal static string Root => Path.Combine(Application.StartupPath, "Assets", "skins");
+    internal const long DiskLimit = 160L << 20;
+    private const long MemoryLimit = 56L << 20;
+    private readonly Dictionary<int, Bitmap> images = [];
+    private readonly LinkedList<int> recent = [];
+    private readonly HashSet<int> pending = [];
+    private readonly HashSet<int> missing = [];
+    private readonly CancellationTokenSource closing = new();
+    private readonly SemaphoreSlim slots = new(4);
+    private long bytes;
+    private static readonly object disk = new();
+
+    internal Bitmap? Get(Outfit skin)
     {
-        private readonly ConcurrentDictionary<string, Image> _map =
-            new(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary>同一 key 只允许一个 loader 执行，避免重复解码。</summary>
-        private readonly ConcurrentDictionary<string, object> _keyLocks =
-            new(StringComparer.OrdinalIgnoreCase);
-
-        private volatile bool _disposed;
-
-        public Image? GetOrLoad(string key, Func<Image?> loader)
+        if (closing.IsCancellationRequested) return null;
+        if (images.TryGetValue(skin.Id, out var image))
         {
-            if (_disposed || string.IsNullOrEmpty(key)) return null;
+            recent.Remove(skin.Id);
+            recent.AddFirst(skin.Id);
+            return image;
+        }
+        if (pending.Count < 32 && !missing.Contains(skin.Id) && pending.Add(skin.Id))
+            _ = Load(skin, closing.Token);
+        return null;
+    }
 
-            if (_map.TryGetValue(key, out var existing))
-                return existing;
-
-            var gate = _keyLocks.GetOrAdd(key, _ => new object());
-            lock (gate)
+    private async Task Load(Outfit skin, CancellationToken token)
+    {
+        try
+        {
+            await slots.WaitAsync(token);
+            Bitmap? image;
+            try { image = await Task.Run(() => Decode(skin, token), token); }
+            finally { slots.Release(); }
+            if (token.IsCancellationRequested) { image?.Dispose(); return; }
+            if (image == null) { missing.Add(skin.Id); return; }
+            images[skin.Id] = image;
+            recent.AddFirst(skin.Id);
+            bytes += image.Width * image.Height * 4L;
+            while (bytes > MemoryLimit && recent.Last is { } last)
             {
-                if (_disposed) return null;
-                if (_map.TryGetValue(key, out existing))
-                    return existing;
-
-                Image? img = null;
-                try { img = loader(); }
-                catch { img = null; }
-
-                if (img == null) return null;
-
-                // 若并发下已有人放入，丢掉本次，用已有的
-                if (_map.TryAdd(key, img))
-                    return img;
-
-                try { img.Dispose(); } catch { }
-                return _map.TryGetValue(key, out existing) ? existing : null;
+                var old = images[last.Value];
+                bytes -= old.Width * old.Height * 4L;
+                images.Remove(last.Value);
+                recent.RemoveLast();
+                old.Dispose();
             }
         }
-
-        public Image? Get(string key)
+        catch (OperationCanceledException) { }
+        catch (Exception) { missing.Add(skin.Id); }
+        finally
         {
-            if (_disposed || string.IsNullOrEmpty(key)) return null;
-            return _map.TryGetValue(key, out var img) ? img : null;
+            pending.Remove(skin.Id);
+            if (!token.IsCancellationRequested) repaint();
         }
+    }
 
-        public void Dispose()
+    private async Task<Bitmap?> Decode(Outfit skin, CancellationToken token)
+    {
+        string path = Path.Combine(Root, $"{skin.Id}.jpg");
+        if (File.Exists(path))
         {
-            _disposed = true;
-            foreach (var kv in _map)
-            {
-                try { kv.Value.Dispose(); } catch { }
-            }
-            _map.Clear();
-            _keyLocks.Clear();
-        }
-
-        public static Image? LoadScaledFromFile(string path, int maxW, int maxH)
-        {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
             try
             {
-                using var fs = new FileStream(
-                    path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var src = Image.FromStream(fs);
-                return Scale(src, maxW, maxH);
+                using var src = Image.FromFile(path);
+                try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                return Fit(src);
             }
-            catch { return null; }
+            catch (Exception) { /* Redownload corrupt files. */ }
         }
-
-        public static Image Scale(Image src, int maxW, int maxH)
+        string standard = $"/lol-game-data/assets/v1/champion-splashes/{skin.Champion}/{skin.Id}.jpg";
+        foreach (string url in new[] { skin.Art, standard }.Distinct())
         {
-            if (src.Width <= maxW && src.Height <= maxH)
-                return new Bitmap(src);
-
-            double ratio = Math.Min(maxW / (double)src.Width, maxH / (double)src.Height);
-            int w = Math.Max(1, (int)(src.Width * ratio));
-            int h = Math.Max(1, (int)(src.Height * ratio));
-            var bmp = new Bitmap(w, h);
-            using var g = Graphics.FromImage(bmp);
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-            g.DrawImage(src, 0, 0, w, h);
-            return bmp;
-        }
-
-        public static Image? LoadCroppedFromFile(string path, int targetW, int targetH)
-        {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            if (!url.StartsWith("/lol-game-data/assets/", StringComparison.OrdinalIgnoreCase)) continue;
+            token.ThrowIfCancellationRequested();
             try
             {
-                using var fs = new FileStream(
-                    path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var src = Image.FromStream(fs);
-                return CropScale(src, targetW, targetH);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(5000);
+                var data = await http.GetByteArrayAsync(url, timeout.Token);
+                using var stream = new MemoryStream(data);
+                using var src = Image.FromStream(stream);
+                var image = Fit(src);
+                try
+                {
+                    lock (disk)
+                    {
+                        Directory.CreateDirectory(Root);
+                        image.Save(path, ImageFormat.Jpeg);
+                        Trim(Root, DiskLimit);
+                    }
+                }
+                catch (Exception) { /* Read-only installation, keep only the memory copy. */ }
+                return image;
             }
-            catch { return null; }
+            catch (Exception) when (!token.IsCancellationRequested) { }
         }
+        var icon = Path.Combine(Application.StartupPath, "Assets", "champion", $"{skin.Champion}.png");
+        if (!File.Exists(icon)) return null;
+        using var fallback = Image.FromFile(icon);
+        return Fit(fallback);
+    }
 
-        public static Image? CropScale(Image src, int targetW, int targetH)
+    private static Bitmap Fit(Image src)
+    {
+        double ratio = Math.Min(1, 592d / Math.Max(src.Width, src.Height));
+        return new Bitmap(src, Math.Max(1, (int)(src.Width * ratio)), Math.Max(1, (int)(src.Height * ratio)));
+    }
+
+    internal static long Trim(string folder, long limit)
+    {
+        lock (disk)
         {
-            if (src == null || targetW <= 0 || targetH <= 0) return null;
-
-            double targetRatio = (double)targetW / targetH;
-            double srcRatio = (double)src.Width / src.Height;
-
-            int cropW = src.Width, cropH = src.Height;
-            int x = 0, y = 0;
-            if (srcRatio > targetRatio)
+            if (!Directory.Exists(folder)) return 0;
+            var files = new DirectoryInfo(folder).GetFiles().Where(f =>
+                (f.Extension.ToLowerInvariant() is ".jpg" or ".png") &&
+                int.TryParse(Path.GetFileNameWithoutExtension(f.Name), out int id) && id > 0)
+                .OrderBy(f => f.LastWriteTimeUtc).ToList();
+            long size = files.Sum(f => f.Length);
+            foreach (var f in files)
             {
-                cropW = Math.Max(1, (int)(src.Height * targetRatio));
-                x = (src.Width - cropW) / 2;
+                if (size <= limit && limit > 0) break;
+                try { long length = f.Length; f.Delete(); size -= length; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
-            else
-            {
-                cropH = Math.Max(1, (int)(src.Width / targetRatio));
-                y = (src.Height - cropH) / 2;
-            }
-
-            var result = new Bitmap(targetW, targetH);
-            using (var g = Graphics.FromImage(result))
-            {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                g.DrawImage(src,
-                    new Rectangle(0, 0, targetW, targetH),
-                    new Rectangle(x, y, cropW, cropH),
-                    GraphicsUnit.Pixel);
-            }
-            return result;
+            return size;
         }
+    }
+
+    public void Dispose()
+    {
+        closing.Cancel();
+        closing.Dispose();
+        foreach (var image in images.Values) image.Dispose();
+        images.Clear();
     }
 }

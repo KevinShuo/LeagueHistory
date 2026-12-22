@@ -34,9 +34,9 @@ namespace League.Managers
                 if (!ValidateMatchData(matchInfo))
                     return;
 
-                var detailForm = CreateDetailForm(matchInfo);
+                using var detailForm = CreateDetailForm(matchInfo);
                 InitializeDetailForm(detailForm, matchInfo);
-                detailForm.ShowDialog();
+                detailForm.ShowDialog(_form);
             }
             catch (Exception ex)
             {
@@ -69,8 +69,9 @@ namespace League.Managers
             return new Form
             {
                 Text = $"比赛详情 - {championName} - {gameTime}",
-                Size = new Size(1300, 800),
-                StartPosition = FormStartPosition.CenterScreen,
+                Size = new Size(Math.Min(_form.LogicalToDeviceUnits(1260), Screen.FromControl(_form).WorkingArea.Width),
+                    Math.Min(_form.LogicalToDeviceUnits(870),Screen.FromControl(_form).WorkingArea.Height)),
+                StartPosition = FormStartPosition.CenterParent,
                 BackColor = Color.White,
                 MinimizeBox = false,
                 MaximizeBox = true,
@@ -94,47 +95,39 @@ namespace League.Managers
                 UseFading = true
             };
 
-            var layoutManager = new DetailedViewLayoutManager(_toolTip);
-            var tabControl = CreateTabControl();
-
-            // 修正：先创建TabPage再添加到TabControl
-            TabPage detailedViewTab = new TabPage("详细视图")
-            {
-                BackColor = Color.White,
-                Padding = new Padding(5)
-            };
-
-            tabControl.TabPages.Add(detailedViewTab);
-
-            // 创建内容面板
-            Panel panel = new Panel
+            var theme = new MatchStyle(_form.NightMode);
+            var layoutManager = new DetailedViewLayoutManager(_toolTip, _form.NightMode);
+            detailForm.BackColor = theme.Canvas;
+            var panel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
-                BackColor = Color.White,
-                Padding = new Padding(10)
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                BackColor = theme.Canvas
             };
-
-            CreateDetailedPlayerViews(panel, matchInfo, layoutManager);
-            detailedViewTab.Controls.Add(panel);
-
-            detailForm.Controls.Add(tabControl);
-
-            detailForm.FormClosed += (s, e) => CleanupDetailForm(detailForm);
-        }
-
-        /// <summary>
-        /// 创建Tab控件
-        /// </summary>
-        private TabControl CreateTabControl()
-        {
-            return new TabControl
+            var header = new Label
             {
-                Dock = DockStyle.Fill,
-                Font = new Font("微软雅黑", 9f),
-                ItemSize = new Size(80, 25),
-                Padding = new Point(10, 5)
+                Dock = DockStyle.Top,
+                Height = _form.LogicalToDeviceUnits(50),
+                Text = $"   {matchInfo.ChampionName}    /    {matchInfo.Mode}       {matchInfo.ResultText}     ·     {matchInfo.DurationText}      {matchInfo.GameTime}",
+                TextAlign = ContentAlignment.MiddleLeft,
+                BackColor = theme.Card,
+                ForeColor = theme.Heading,
+                Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold)
             };
+            detailForm.Controls.Add(panel);
+            detailForm.Controls.Add(header);
+            detailForm.Shown += async (_,_) =>
+            {
+                try { await CreateDetailedPlayerViews(panel, matchInfo, layoutManager); }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(ex);
+                    if (!detailForm.IsDisposed) header.Text = "   部分详情暂不可用，请稍后重试";
+                }
+            };
+            detailForm.FormClosed += (s, e) => CleanupDetailForm(detailForm);
         }
 
         /// <summary>
@@ -159,72 +152,42 @@ namespace League.Managers
         /// <summary>
         /// 创建详细玩家视图
         /// </summary>
-        private async void CreateDetailedPlayerViews(Panel panel, MatchInfo matchInfo, DetailedViewLayoutManager layoutManager)
+        private async Task CreateDetailedPlayerViews(Panel panel, MatchInfo matchInfo, DetailedViewLayoutManager layout)
         {
             if (matchInfo.AllParticipants == null) return;
-
-            var blueTeam = matchInfo.AllParticipants
-                .Where(p => p?["teamId"]?.Value<int>() == 100)
-                .ToList();
-
-            var redTeam = matchInfo.AllParticipants
-                .Where(p => p?["teamId"]?.Value<int>() == 200)
-                .ToList();
-
-            int y = 10;
-
-            // 蓝队标题
-            AddTeamLabel(panel, "\ud83d\udd35 蓝队 (100)", Color.DodgerBlue, ref y);
-            y += 30;
-
-            // 蓝队玩家
-            foreach (var participant in blueTeam)
+            var theme = new MatchStyle(_form.NightMode);
+            int Px(int x) => panel.LogicalToDeviceUnits(x);
+            foreach (int teamId in new[] { 100, 200 })
             {
-                if (participant == null) continue;
-
-                var playerPanel = await layoutManager.CreateDetailedPlayerPanel(participant, matchInfo, 20, y, 100);
-                if (playerPanel != null)
+                var members = matchInfo.AllParticipants.Where(p => p?["teamId"]?.Value<int>() == teamId).ToList();
+                int Stat(string key) => members.Sum(p => p.Value<int?>(key) ?? 0);
+                var title = new Label
                 {
-                    panel.Controls.Add(playerPanel);
-                    y += playerPanel.Height + 10;
+                    Text = $"{(teamId == 100 ? "蓝色方" : "红色方")}      {Stat("kills")} / {Stat("deaths")} / {Stat("assists")}      经济  {Stat("goldEarned"):N0}",
+                    Margin = new Padding(Px(14),Px(8),0,0),
+                    Size = new Size(Px(520), Px(33)),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    ForeColor = teamId == 100 ? (theme.Night ? Color.LightSkyBlue : Color.SteelBlue) : theme.Loss,
+                    Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold)
+                };
+                panel.Controls.Add(title);
+                foreach (var member in members)
+                {
+                    var row = await layout.CreateDetailedPlayerPanel(member, matchInfo, 0, 0, teamId);
+                    if (panel.IsDisposed) { row.Dispose(); return; }
+                    int width = Math.Max(900, panel.Width - Px(26) - SystemInformation.VerticalScrollBarWidth);
+                    float factor = width / 1200f;
+                    foreach (Control c in row.Controls)
+                    {
+                        c.SetBounds((int)(c.Left*factor),(int)(c.Top*factor),(int)(c.Width*factor),(int)(c.Height*factor));
+                        if (c is Label)
+                            c.Font = new Font("Microsoft YaHei UI",Math.Max(10,c.Font.Size*factor),c.Font.Style,GraphicsUnit.Pixel);
+                    }
+                    row.Size = new(width,(int)(factor*82));
+                    row.Margin = new Padding(Px(12),0,0,Px(6));
+                    panel.Controls.Add(row);
                 }
             }
-
-            y += 20;
-
-            // 红队标题
-            AddTeamLabel(panel, "\ud83d\udd34 红队 (200)", Color.Red, ref y);
-            y += 30;
-
-            // 红队玩家
-            foreach (var participant in redTeam)
-            {
-                if (participant == null) continue;
-
-                var playerPanel = await layoutManager.CreateDetailedPlayerPanel(participant, matchInfo, 20, y, 200);
-                if (playerPanel != null)
-                {
-                    panel.Controls.Add(playerPanel);
-                    y += playerPanel.Height + 10;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 添加队伍标签
-        /// </summary>
-        private void AddTeamLabel(Panel panel, string text, Color color, ref int y)
-        {
-            var label = new Label
-            {
-                Text = text,
-                Location = new Point(10, y),
-                Size = new Size(200, 25),
-                Font = new Font("微软雅黑", 11f, FontStyle.Bold),
-                ForeColor = color
-            };
-            panel.Controls.Add(label);
-            y += 30;
         }
         #endregion
 
@@ -280,7 +243,7 @@ namespace League.Managers
             Debug.WriteLine($"[回放] 确认下载 GameId={matchInfo.GameId}");
             Debug.WriteLine($"[回放] _statusBar is null? {_form._statusBar == null}");
 
-            Cursor previousCursor = Cursor.Current;
+            Cursor? previousCursor = Cursor.Current;
             try
             {
                 Cursor.Current = Cursors.WaitCursor;
@@ -335,7 +298,7 @@ namespace League.Managers
         /// </summary>
         private async Task PlayExistingReplay(MatchInfo matchInfo)
         {
-            Cursor previousCursor = Cursor.Current;
+            Cursor? previousCursor = Cursor.Current;
             try
             {
                 Cursor.Current = Cursors.WaitCursor;

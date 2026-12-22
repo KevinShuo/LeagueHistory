@@ -15,7 +15,7 @@ namespace League.Parsers
         /// </summary>
         /// <param name="summonerId"></param>
         /// <returns></returns>
-        public async Task<JObject> GetGameNameBySummonerIdAsync(string summonerId)
+        public async Task<JObject?> GetGameNameBySummonerIdAsync(string summonerId)
         {
             return await Globals.lcuClient.GetGameNameBySummonerId(summonerId);
         }
@@ -25,7 +25,7 @@ namespace League.Parsers
         /// </summary>
         /// <param name="puuid"></param>
         /// <returns></returns>
-        public async Task<JObject> GetGameNameByPuuidAsync(string puuid)
+        public async Task<JObject?> GetGameNameByPuuidAsync(string puuid)
         {
             return await Globals.lcuClient.GetGameNameByPuuid(puuid);
         }
@@ -44,17 +44,17 @@ namespace League.Parsers
         /// <param name="count"></param>
         /// <param name="currentQueueId"></param>
         /// <returns></returns>
-        public async Task<JArray> GetPlayerMatchesAsync(
+        public async Task<JArray?> GetPlayerMatchesAsync(
         string puuid,
         bool filterByGameMode,
         int count = 20,
-        string currentQueueId = null)
+        string? currentQueueId = null)
         {
             // 兜底，防止异常值
             if (count != 10 && count != 20 && count != 30 && count != 50)
                 count = 20;
 
-            string queueId = currentQueueId ?? await GetCurrentQueueIdAsync();
+            string? queueId = currentQueueId ?? await GetCurrentQueueIdAsync();
             if (!filterByGameMode)
             {
                 return await Globals.sgpClient.SgpFetchLatestMatches(puuid, 0, count, "");
@@ -64,7 +64,7 @@ namespace League.Parsers
             return await Globals.sgpClient.SgpFetchLatestMatches(puuid, 0, count, queueFilter);
         }
 
-        private async Task<string> GetCurrentQueueIdAsync()
+        private async Task<string?> GetCurrentQueueIdAsync()
         {
             try
             {
@@ -81,7 +81,7 @@ namespace League.Parsers
             return Globals.CurrGameMod;
         }
 
-        private string GetQueueFilter(string queueId)
+        private string GetQueueFilter(string? queueId)
         {
             return queueId switch
             {

@@ -30,7 +30,7 @@ namespace League.Managers
             }
         }
 
-        public bool TryGetCard(long summonerId, out PlayerCardControl card)
+        public bool TryGetCard(long summonerId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PlayerCardControl? card)
         {
             return _cardBySummonerId.TryGetValue(summonerId, out card);
         }

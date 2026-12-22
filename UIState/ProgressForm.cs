@@ -6,7 +6,7 @@
         private ProgressBar pbProgress;
         private string _sourceName = "Gitee / GitHub";
 
-        public ProgressForm(string sourceName = null)
+        public ProgressForm(string? sourceName = null)
         {
             if (!string.IsNullOrEmpty(sourceName))
                 _sourceName = sourceName;
@@ -23,6 +23,7 @@
             lblStatus.Font = new Font("Microsoft YaHei", 11F, FontStyle.Regular);
         }
 
+        [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(lblStatus), nameof(pbProgress))]
         private void InitializeComponent()
         {
             this.Text = "更新中...";
@@ -31,12 +32,12 @@
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.Manual;
-            this.BackColor = Color.White;
+            this.BackColor = League.Controls.ThemeDrawing.Card(true);
 
             lblStatus = new Label
             {
                 Location = new Point(30, 30),
-                ForeColor = Color.DarkBlue
+                ForeColor = League.Controls.ThemeDrawing.Gold
             };
             this.Controls.Add(lblStatus);
 

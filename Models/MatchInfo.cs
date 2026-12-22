@@ -6,9 +6,9 @@ namespace League.Models
     {
         private bool _disposed;
 
-        private string _resultText;
+        private string _resultText = "";
 
-        public string MatchId { get; set; }
+        public string MatchId { get; set; } = "";
 
         public string ResultText
         {
@@ -41,7 +41,7 @@ namespace League.Models
 
         public string GameTime { get; set; } = "";
 
-        public Image HeroIcon { get; set; } = new Bitmap(1, 1);
+        public Image? HeroIcon { get; set; }
 
         public int Kills { get; set; }
 
@@ -49,7 +49,7 @@ namespace League.Models
 
         public int Assists { get; set; }
 
-        public Image[] SummonerSpells { get; set; } = new Image[2];
+        public Image?[] SummonerSpells { get; set; } = new Image?[2];
 
         public Item[] Items { get; set; } = (from _ in Enumerable.Range(0, 6)
                                              select new Item()).ToArray();
@@ -103,9 +103,9 @@ namespace League.Models
 
         public string[] StatRuneDescriptions { get; set; } = new string[3];
 
-        public JObject RawGameData { get; set; }
+        public JObject? RawGameData { get; set; }
 
-        public List<JObject> AllParticipants { get; set; }
+        public List<JObject>? AllParticipants { get; set; }
 
         public bool IsReplayDownloaded { get; set; } = false;
 
@@ -145,7 +145,7 @@ namespace League.Models
             HeroIcon?.Dispose();
             if (SummonerSpells != null)
             {
-                Image[] summonerSpells = SummonerSpells;
+                var summonerSpells = SummonerSpells;
                 for (int i = 0; i < summonerSpells.Length; i++)
                 {
                     summonerSpells[i]?.Dispose();

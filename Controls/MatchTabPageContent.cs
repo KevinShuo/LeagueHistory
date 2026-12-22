@@ -13,21 +13,21 @@ namespace League.Controls
         private int _currentPage = 1;
         private int _pageSize = 8;
         private string _selectedQueueId = "";
-        private string _puuid;
+        private string _puuid = "";
 
         // 数据加载事件
-        public event Func<string, int, int, string, Task<JArray>> LoadDataRequested;
-        public event Func<JObject, string, int, Task<Panel>> ParsePanelRequested;
+        public event Func<string, int, int, string, Task<JArray?>>? LoadDataRequested;
+        public event Func<JObject, string, int, Task<Panel?>>? ParsePanelRequested;
 
         private SemaphoreSlim _loadSemaphore = new SemaphoreSlim(1, 1);
         private SemaphoreSlim _updateLock = new SemaphoreSlim(1, 1);
-        private CancellationTokenSource _updateCts;
+        private CancellationTokenSource? _updateCts;
 
         // 保存当前JArray引用，用于释放
-        private JArray _currentMatches;
+        private JArray? _currentMatches;
 
         // 1. 添加一个字段，保存当前正在解析的任务（可选但推荐）
-        private Task _currentParsingTask;  // 新增这行
+        private Task? _currentParsingTask;  // 新增这行
 
         // 新增字段：跟踪已加载的图片资源
         private List<Image> _loadedImages = new List<Image>();
@@ -40,7 +40,7 @@ namespace League.Controls
         private DateTime _lastRefreshTime = DateTime.MinValue;
         private readonly TimeSpan _minimumRefreshInterval = TimeSpan.FromSeconds(2); // 最小刷新间隔                                               
         private bool _isRefreshing = false; // 添加标志防止递归
-        private string _summonerId; //保存该 Tab 的 summonerId
+        private string _summonerId = ""; //保存该 Tab 的 summonerId
 
         // 添加属性和方法
         public bool NeedsRefresh => _needsRefresh;
@@ -61,6 +61,119 @@ namespace League.Controls
             //初始化数据绑定
             InitComboBoxes();
             WireEvents();
+            DoubleBuffered = true;
+            groupBox1.Visible = groupBox2.Visible = label8.Visible = false;
+            foreach(var box in new[]{comboFilter,comboPage})
+            {
+                box.FlatStyle = FlatStyle.Flat;
+                box.DrawMode = DrawMode.OwnerDrawFixed;
+                box.DrawItem += (_, e) =>
+                {
+                    if (e.Index < 0 || e.Index >= box.Items.Count) return;
+                    var theme = new MatchStyle(this);
+                    bool active = e.State.HasFlag(DrawItemState.Selected) && !e.State.HasFlag(DrawItemState.ComboBoxEdit);
+                    using var fill = new SolidBrush(active ? theme.Edge : theme.Card);
+                    e.Graphics.FillRectangle(fill,e.Bounds);
+                    var text = box.GetItemText(box.Items[e.Index]);
+                    MatchStyle.Text(e.Graphics,text,Rectangle.Inflate(e.Bounds,-U(5),0),theme.Heading,U(13));
+                };
+            }
+            linkGameName.AutoSize = false;
+            linkGameName.AutoEllipsis = true;
+            linkGameName.LinkBehavior = LinkBehavior.HoverUnderline;
+            flowLayoutPanelRight.FlowDirection = FlowDirection.TopDown;
+            flowLayoutPanelRight.WrapContents = false;
+            flowLayoutPanelRight.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            Resize += (_,_) => ArrangeHistory();
+            HandleCreated += (_,_) =>
+            {
+                if (FindForm() is FormMain main)
+                {
+                    main.AppearanceChanged -= ArrangeHistory;
+                    main.AppearanceChanged += ArrangeHistory;
+                    HandleDestroyed += (_,_) => main.AppearanceChanged -= ArrangeHistory;
+                }
+                ArrangeHistory();
+            };
+            DpiChangedAfterParent += (_,_) => ArrangeHistory();
+        }
+
+        private int Sidebar => Math.Min(LogicalToDeviceUnits(185), Width / 5);
+        private int U(int n) => (int)Math.Round(n * Math.Max(.75, Math.Min(DeviceDpi/96d, Height/510d)));
+
+        private void ArrangeHistory()
+        {
+            if (IsDisposed || Width < 400 || Height < 150) return;
+            var p = new MatchStyle(this);
+            BackColor = flowLayoutPanelRight.BackColor = p.Canvas;
+            int left = Sidebar + U(11);
+            var profile = new[] { lblPrivacy, lblLevel, linkGameName };
+            foreach (var label in profile)
+            {
+                label.ForeColor = p.Hint;
+                label.BackColor = p.Card;
+            }
+            picChampionId.SetBounds(U(12),U(15),U(44),U(44));
+            lblLevel.Location = new(U(66),U(15));
+            lblPrivacy.Location = new(U(66),U(38));
+            linkGameName.LinkColor = linkGameName.ActiveLinkColor = linkGameName.VisitedLinkColor = p.Gold;
+            linkGameName.SetBounds(U(12),U(66),Sidebar-U(24),U(24));
+            int right = Width-U(6);
+            foreach(Control c in new Control[]{comboFilter,comboPage,btnNext,btnPrev})
+            {
+                int width = U(c == comboFilter ? 116 : c == comboPage ? 65 : 74);
+                right -= width;
+                c.SetBounds(right,U(11),width,U(27));
+                c.BackColor = p.Card;
+                c.ForeColor = p.Heading;
+                if(c is ComboBox combo) combo.ItemHeight = U(22);
+                if(c is Button button)
+                {
+                    button.FlatStyle = FlatStyle.Flat;
+                    button.FlatAppearance.BorderColor = p.Edge;
+                    button.FlatAppearance.MouseOverBackColor = p.Canvas;
+                }
+                right -= U(8);
+            }
+            flowLayoutPanelRight.SetBounds(left,U(49),Width-left,Height-U(49));
+            int w = Math.Max(615, flowLayoutPanelRight.Width - SystemInformation.VerticalScrollBarWidth - U(5));
+            int h = Math.Min(LogicalToDeviceUnits(100), (int)(w*90d/950));
+            foreach (var row in flowLayoutPanelRight.Controls.OfType<MatchListPanel>())
+            {
+                row.Margin = new Padding(0,0,0,U(7));
+                row.Size = new Size(w,h);
+                row.Invalidate();
+            }
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (Width < 400 || Height < 150) return;
+            var g = e.Graphics;
+            var p = new MatchStyle(this);
+            int left = Sidebar + U(11);
+            if(btnPrev.Left > left + U(144))
+                MatchStyle.Text(g,$"对局记录    /    第 {_currentPage} 页",new(left,U(9),btnPrev.Left-left,U(30)),p.Heading,U(14),true);
+            ThemeDrawing.Box(g,new(0,U(4),Sidebar,U(94)),p.Card,U(5),p.Edge);
+            void Rank(int top,string title,Label[] values)
+            {
+                ThemeDrawing.Box(g,new(0,U(top),Sidebar,U(190)),p.Card,U(5),p.Edge);
+                MatchStyle.Text(g,title,new(U(14),U(top+8),Sidebar-U(24),U(26)),p.Heading,U(14),true);
+                string[] keys = ["段位","胜点","场次","胜场","负场","胜率"];
+                for(int i=0;i<keys.Length;i++)
+                {
+                    var r = new Rectangle(U(14),U(top+37+i*24),Sidebar-U(28),U(22));
+                    MatchStyle.Text(g,keys[i],r,p.Hint,U(12));
+                    var color = i switch { 0 or 5 => p.Gold, 3 => p.Win, 4 => p.Loss, _ => p.Ink };
+                    r.X += U(30);
+                    r.Width -= U(30);
+                    MatchStyle.Text(g,values[i].Text,r,color,U(12),i is 0 or 5,TextFormatFlags.Right);
+                }
+            }
+            Rank(108,"单双排位",[lblSoloTier,lblSoloLeaguePoints,lblSoloGames,lblSoloWins,lblSoloLosses,lblSoloWinRate]);
+            Rank(308,"灵活排位",[lblFlexTier,lblFlexLeaguePoints,lblFlexGames,lblFlexWins,lblFlexLosses,lblFlexWinRate]);
         }
 
         public void SetNeedsRefresh(bool needsRefresh)
@@ -103,7 +216,7 @@ namespace League.Controls
         }
 
         private bool _disposed;
-        public void Dispose()
+        private void ReleasePage()
         {
             if (_disposed) return;
             _disposed = true;
@@ -111,12 +224,7 @@ namespace League.Controls
             _loadSemaphore?.Dispose();
             _updateLock?.Dispose();
             _updateCts?.Dispose();
-            foreach (Control control in flowLayoutPanelRight.Controls)
-            {
-                if (control is IDisposable disposable) disposable.Dispose();
-            }
-            flowLayoutPanelRight.Dispose();
-            GC.SuppressFinalize(this);
+
         }
 
         // 初始化筛选器
@@ -246,7 +354,7 @@ namespace League.Controls
                 // 仅作上限参考，真正是否有下一页看本页返回数量
                 TotalPages = (int)Math.Ceiling(200.0 / (double)_pageSize);
 
-                JArray matches = await this.LoadDataRequested(_puuid, startIndex, count, _selectedQueueId);
+                JArray? matches = await this.LoadDataRequested(_puuid, startIndex, count, _selectedQueueId);
                 Debug.WriteLine($"收到 {(matches == null ? "null(服务器异常)" : matches.Count.ToString())} 条数据，请求参数: startIndex={startIndex}, count={count}");
 
                 if (matches == null)
@@ -352,8 +460,10 @@ namespace League.Controls
             {
                 var panelList = new List<Panel>();
                 int num = 1;
-                var tasks = matches.Cast<JObject>()
-                    .Select(match => ParsePanelRequested?.Invoke(match, _puuid, num++))
+                var parse = ParsePanelRequested;
+                if (parse == null) return panelList;
+                var tasks = matches.OfType<JObject>()
+                    .Select(match => parse(match, _puuid, num++))
                     .ToList();
 
                 _currentParsingTask = Task.WhenAll(tasks);
@@ -395,6 +505,7 @@ namespace League.Controls
 
                     // 添加新的
                     flowLayoutPanelRight.Controls.AddRange(panels.ToArray());
+                    ArrangeHistory();
                 }
                 finally
                 {
@@ -421,16 +532,15 @@ namespace League.Controls
             if (this.InvokeRequired)
             {
                 // 使用异步方式，避免死锁
-                await Task.Run(async () =>
-                    await InitiaRank(fullName, profileIconId, summonerLevel, privacy, rankedStats));
+                await (Task)Invoke((Func<Task>)(() => InitiaRank(fullName, profileIconId, summonerLevel, privacy, rankedStats)));
                 return;
             }
 
             try
             {
                 linkGameName.Text = fullName;
-                lblLevel.Text = $"等级：【{summonerLevel}】";
-                lblPrivacy.Text = $"隐私：【{privacy}】";
+                lblLevel.Text = $"等级  {summonerLevel}";
+                lblPrivacy.Text = $"{privacy}";
 
                 // 只在头像ID不同时才更新图片
                 if (int.TryParse(profileIconId, out int iconId))
@@ -455,7 +565,7 @@ namespace League.Controls
                     lblSoloGames.Text = $"{soloStats.TotalGames} 场";
                     lblSoloWins.Text = $"{soloStats.Wins}场";
                     lblSoloLosses.Text = $"{soloStats.Losses}场";
-                    lblSoloWinRate.Text = $"{soloStats.WinRateDisplay}%";
+                    lblSoloWinRate.Text = soloStats.WinRateDisplay;
                     lblSoloLeaguePoints.Text = $"{soloStats.LeaguePoints}点";
                 }
 
@@ -466,9 +576,10 @@ namespace League.Controls
                     lblFlexGames.Text = $"{flexStats.TotalGames} 场";
                     lblFlexWins.Text = $"{flexStats.Wins}场";
                     lblFlexLosses.Text = $"{flexStats.Losses}场";
-                    lblFlexWinRate.Text = $"{flexStats.WinRateDisplay}%";
+                    lblFlexWinRate.Text = flexStats.WinRateDisplay;
                     lblFlexLeaguePoints.Text = $"{flexStats.LeaguePoints}点";
                 }
+                Invalidate();
             }
             catch (Exception ex)
             {
@@ -732,7 +843,7 @@ namespace League.Controls
                 }
             }
 
-            _selectedQueueId = item?.Value;
+            _selectedQueueId = item?.Value ?? "";
 
             int desiredPageSize = 7;
             if (_pageSize != desiredPageSize)
@@ -747,7 +858,7 @@ namespace League.Controls
 
 
         // 你需要把这个事件委托保存为成员
-        private EventHandler asyncComboPageChangedHandler;
+        private EventHandler? asyncComboPageChangedHandler;
 
         private void SetLoadingState(bool isLoading)
         {
@@ -791,26 +902,7 @@ namespace League.Controls
             flowLayoutPanelRight.SuspendLayout();
             try
             {
-                flowLayoutPanelRight.Controls.Clear();
-
-                int width = Math.Max(flowLayoutPanelRight.ClientSize.Width - 30, 200);
-
-                var label = new Label
-                {
-                    Text = message.Replace("\\n", "\n"),
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    AutoSize = false,
-                    Width = width,
-                    Height = 160,
-                    // ★ 不要 Dock，FlowLayoutPanel 里 Dock 容易导致不显示
-                    Margin = new Padding(10, 40, 10, 10),
-                    BackColor = Color.White,
-                    ForeColor = isError ? Color.Red : Color.DarkOrange,
-                    Padding = new Padding(12),
-                    Font = new Font("Microsoft YaHei UI", 10f)
-                };
-
-                flowLayoutPanelRight.Controls.Add(label);
+                WaitingScene.ShowHistory(flowLayoutPanelRight, message, isError);
 
                 Debug.WriteLine($"[状态提示] {(isError ? "错误" : "空数据")}: {message}");
             }
@@ -984,14 +1076,12 @@ namespace League.Controls
 
             // 10. 清理委托缓存
             _currentParsingTask = null;
-            _puuid = null;
+            _puuid = "";
 
             // 11. 清理弱引用列表
             _allParsedPanels.Clear();
 
-            // 12. 通知GC
-            GC.Collect(0, GCCollectionMode.Forced);
-            GC.WaitForPendingFinalizers();
+
 
             //Debug.WriteLine($"[深度清理] MatchTabPageContent 清理完成");
         }
@@ -1067,7 +1157,7 @@ namespace League.Controls
     }
     public class QueueFilterItem
     {
-        public string Text { get; set; }
-        public string Value { get; set; }
+        public string Text { get; set; } = "";
+        public string Value { get; set; } = "";
     }
 }

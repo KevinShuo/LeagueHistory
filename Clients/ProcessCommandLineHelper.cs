@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -42,16 +43,16 @@ namespace League.Clients
         /// <summary>
         /// 优先 Native，失败再 WMI。返回完整命令行，失败返回 null。
         /// </summary>
-        public static string GetCommandLine(int pid)
+        public static string? GetCommandLine(int pid)
         {
-            string cmd = GetCommandLineNative(pid);
+            var cmd = GetCommandLineNative(pid);
             if (!string.IsNullOrWhiteSpace(cmd))
                 return cmd;
 
             return GetCommandLineWmi(pid);
         }
 
-        private static string GetCommandLineNative(int pid)
+        private static string? GetCommandLineNative(int pid)
         {
             IntPtr hProcess = IntPtr.Zero;
             IntPtr buffer = IntPtr.Zero;
@@ -96,7 +97,7 @@ namespace League.Clients
             }
         }
 
-        private static string GetCommandLineWmi(int pid)
+        private static string? GetCommandLineWmi(int pid)
         {
             try
             {
@@ -113,13 +114,13 @@ namespace League.Clients
             return null;
         }
 
-        public static string Clean(string value) =>
+        public static string? Clean(string? value) =>
             value?.Trim().Trim('"', '\'', ' ', '\r', '\n');
 
         /// <summary>
         /// 从命令行提取参数值（兼容引号）
         /// </summary>
-        public static string ExtractArgument(string cmdLine, string key)
+        public static string? ExtractArgument(string cmdLine, string key)
         {
             if (string.IsNullOrEmpty(cmdLine) || string.IsNullOrEmpty(key))
                 return null;
@@ -133,10 +134,10 @@ namespace League.Clients
 
         public static bool TryParseLcuArgs(
             string cmdLine,
-            out string port,
-            out string token,
-            out string region,
-            out string rso)
+            [NotNullWhen(true)] out string? port,
+            [NotNullWhen(true)] out string? token,
+            out string? region,
+            out string? rso)
         {
             port = null;
             token = null;
@@ -160,10 +161,10 @@ namespace League.Clients
         /// 遍历所有 LeagueClientUx，返回第一个真正带有 port+token 的结果。
         /// </summary>
         public static bool TryFindLcuCredentials(
-            out string port,
-            out string token,
-            out string region,
-            out string rso,
+            [NotNullWhen(true)] out string? port,
+            [NotNullWhen(true)] out string? token,
+            out string? region,
+            out string? rso,
             out int pid)
         {
             port = null;
@@ -200,7 +201,7 @@ namespace League.Clients
             {
                 try
                 {
-                    string cmd = GetCommandLine(p.Id);
+                    var cmd = GetCommandLine(p.Id);
                     if (string.IsNullOrWhiteSpace(cmd))
                     {
                         Debug.WriteLine($"[LCU] PID={p.Id} 命令行为空 (Native+WMI 均失败)");

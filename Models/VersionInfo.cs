@@ -5,10 +5,10 @@ namespace League.Models
 {
     public class VersionInfo
     {
-        public string version { get; set; }
-        public string date { get; set; }
-        public List<string> changelog { get; set; }
-        public string updateUrl { get; set; }
+        public string version { get; set; } = "";
+        public string date { get; set; } = "";
+        public List<string> changelog { get; set; } = new();
+        public string updateUrl { get; set; } = "";
 
         
         /// <summary>
@@ -19,7 +19,7 @@ namespace League.Models
             try
             {
                 var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "version.txt");
-                return File.Exists(path) ? File.ReadAllText(path).Trim() : "0.0.0";
+                return File.Exists(path) ? File.ReadAllText(path).Trim() : "1.1.5";
             }
             catch { return "0.0.0"; }
         }
@@ -33,7 +33,7 @@ namespace League.Models
             return Version.TryParse(ver, out var v) ? v : new Version(0, 0);
         }
 
-        public static async Task<VersionInfo> GetRemoteVersion()
+        public static async Task<VersionInfo?> GetRemoteVersion()
         {
             try
             {
@@ -62,7 +62,7 @@ namespace League.Models
                     changelog = (json["body"]?.ToString() ?? "详见 GitHub 更新日志")
                                     .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                                     .ToList(),
-                    updateUrl = zip?["browser_download_url"]?.ToString() ?? json["html_url"]?.ToString()
+                    updateUrl = zip?["browser_download_url"]?.ToString() ?? json["html_url"]?.ToString() ?? ""
                 };
             }
             catch (Exception ex)

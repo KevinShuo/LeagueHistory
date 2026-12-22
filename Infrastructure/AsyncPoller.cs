@@ -4,7 +4,7 @@ namespace League.Infrastructure
 {
     public class AsyncPoller
     {
-        private CancellationTokenSource _cts;
+        private CancellationTokenSource? _cts;
 
         public void Start(Func<Task> action, int intervalMs = 1000)
         {

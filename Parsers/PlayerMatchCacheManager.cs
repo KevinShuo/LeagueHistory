@@ -8,7 +8,7 @@ namespace League.Parsers
     {
         private readonly Dictionary<long, PlayerMatchInfo> _playerMatchCache = new();
 
-        public bool TryGetPlayerMatch(long summonerId, out PlayerMatchInfo info)
+        public bool TryGetPlayerMatch(long summonerId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PlayerMatchInfo? info)
         {
             return _playerMatchCache.TryGetValue(summonerId, out info);
         }

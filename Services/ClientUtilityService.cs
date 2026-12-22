@@ -16,10 +16,11 @@ namespace League.Services
         {
             try
             {
-                var client = Globals.lcuClient?.Client;
-                if (client == null) return (false, "LCU 未连接");
+                var session = Globals.lcuClient;
+                var client = session?.Client;
+                if (client == null || session == null) return (false, "LCU 未连接");
 
-                string? phase = await Globals.lcuClient.GetGameflowPhase();
+                string? phase = await session.GetGameflowPhase();
                 if (phase == "InProgress")
                     return (false, "游戏进行中无法重启大厅 UX。");
 

@@ -6,16 +6,16 @@ namespace League.Clients
 {
     public static class SgpServerConfig
     {
-        private static Dictionary<string, (string MatchHistory, string Common)> _servers;
+        private static Dictionary<string, (string MatchHistory, string Common)>? _servers;
         private static bool _loaded;
-        private static Dictionary<string, string> _serverNamesZh;
+        private static Dictionary<string, string>? _serverNamesZh;
 
-        public static void Load(string explicitPath = null)
+        public static void Load(string? explicitPath = null)
         {
             if (_loaded) return;
             try
             {
-                string json = null;
+                string? json = null;
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 var paths = new List<string>();
                 if (!string.IsNullOrEmpty(explicitPath)) paths.Add(explicitPath);
@@ -40,7 +40,7 @@ namespace League.Clients
                     if (name != null)
                     {
                         using var s = asm.GetManifestResourceStream(name);
-                        using var r = new StreamReader(s);
+                        using var r = new StreamReader(s ?? throw new InvalidDataException(name));
                         json = r.ReadToEnd();
                     }
                 }
@@ -92,7 +92,7 @@ namespace League.Clients
 
         public static bool TryGetMatchHistory(string sgpServerId, out string url)
         {
-            url = null;
+            url = "";
             if (!_loaded) Load();
             if (string.IsNullOrEmpty(sgpServerId) || _servers == null) return false;
             if (_servers.TryGetValue(sgpServerId, out var ep))
@@ -107,13 +107,13 @@ namespace League.Clients
         /// 把 LCU 的 region / rsoPlatformId 转成 JSON 里的 key。
         /// 不枚举列表；JSON 有什么 key 就支持什么服。
         /// </summary>
-        public static string BuildSgpServerId(string region, string rsoPlatformId)
+        public static string? BuildSgpServerId(string? region, string? rsoPlatformId)
         {
             if (string.IsNullOrWhiteSpace(rsoPlatformId) && string.IsNullOrWhiteSpace(region))
                 return null;
 
-            string regionTrim = region?.Trim();
-            string rsoTrim = rsoPlatformId?.Trim();
+            string? regionTrim = region?.Trim();
+            string? rsoTrim = rsoPlatformId?.Trim();
 
             // 外服：优先用 rso/platformId（TW2、SG2、JP1…）
             if (!string.IsNullOrWhiteSpace(rsoTrim))
@@ -152,7 +152,7 @@ namespace League.Clients
                 return null;
 
             // 外服有时只有 region=TW 等，未必够用，仍返回供尝试；表 miss 再补全
-            return regionTrim.ToUpperInvariant();
+            return regionTrim?.ToUpperInvariant();
         }
 
         /// <summary>
@@ -180,7 +180,7 @@ namespace League.Clients
         /// <returns></returns>
         public static bool TryGetServerIdByMatchHistoryUrl(string url, out string serverId)
         {
-            serverId = null;
+            serverId = "";
             if (!_loaded) Load();
             if (string.IsNullOrWhiteSpace(url) || _servers == null) return false;
 

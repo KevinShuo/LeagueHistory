@@ -18,9 +18,9 @@ namespace League.Parsers
         private readonly PlayerMatchCacheManager _cacheManager;
 
         // PlayerInfoFactory 不设为 readonly，因为需要延迟初始化
-        private PlayerInfoFactory _factory;
+        private PlayerInfoFactory? _factory;
 
-        private PlayerCardManager _playerCardManager;
+        private PlayerCardManager? _playerCardManager;
         private bool _filterByGameMode = false;
         private int _matchHistoryCount = 20;
 
@@ -61,7 +61,7 @@ namespace League.Parsers
         /// <summary>
         /// 是否为可用来查战绩/名片的真实 puuid（排除空、全0、混淆前缀）
         /// </summary>
-        internal static bool IsUsablePuuid(string puuid)
+        internal static bool IsUsablePuuid([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? puuid)
         {
             if (string.IsNullOrWhiteSpace(puuid)) return false;
             if (puuid.Length < 10) return false;
@@ -170,7 +170,7 @@ namespace League.Parsers
             //    ? await _fetcher.GetGameNameBySummonerIdAsync(summonerId.ToString())
             //    : null;
 
-            JObject summonerInfo = null;
+            JObject? summonerInfo = null;
 
             if (summonerId != 0)
             {
@@ -194,7 +194,7 @@ namespace League.Parsers
             }
 
             // 接口若返回更好的 puuid 则采用
-            string fromApi = summonerInfo?["puuid"]?.ToString();
+            string? fromApi = summonerInfo?["puuid"]?.ToString();
             if (IsUsablePuuid(fromApi))
                 puuid = fromApi;
 
@@ -225,7 +225,7 @@ namespace League.Parsers
                 && IsUsablePuuid(puuid))
             {
                 var retryInfo = await _fetcher.GetGameNameByPuuidAsync(puuid);
-                string retryName = retryInfo?["gameName"]?.ToString();
+                string? retryName = retryInfo?["gameName"]?.ToString();
                 if (!string.IsNullOrEmpty(retryName) && retryName != "未知玩家")
                 {
                     gameName = retryName;
@@ -254,7 +254,7 @@ namespace League.Parsers
                 SummonerLevel = summonerLevel
             };
 
-            // 行为标签（压力怪等）
+            // 对局与信号统计
             CalculatePlayerBehavior(result);
 
             // 仅 sid 有效时写入缓存，避免 key=0 污染
@@ -317,35 +317,11 @@ namespace League.Parsers
         {
             var tags = new List<string>();
 
-            // 投降
-            if (b.SurrenderRate >= 35)
-                tags.Add("爱投降");
-            else if (b.SurrenderRate >= 22)
-                tags.Add("容易投降");
-
-            // 单个信号
-            if (b.AvgMissingPings >= 2.6) tags.Add("爱发问号");
-            if (b.AvgVisionPings >= 2.2) tags.Add("爱发提醒");
-            if (b.AvgGetBackPings >= 3.0) tags.Add("爱发撤退");
-            if (b.AvgDangerPings >= 2.2) tags.Add("爱发危险");
-
-            double total = b.AvgMissingPings + b.AvgVisionPings + b.AvgGetBackPings + b.AvgDangerPings;
-
-            // 综合标签
-            if (total >= 8.0)
-                tags.Add("心态容易崩");
-
-            if (total >= 10.5 || b.AvgGetBackPings >= 3.8)
-                tags.Add("玻璃心");
-
-            if (b.AvgGetBackPings >= 4.2 && total >= 10.0)
-                tags.Add("爱抱怨");
-
-            if (total >= 12.5)
-                tags.Add("压力怪");
-
-            if (total >= 14.5 || b.AvgMissingPings >= 4.2 || b.AvgGetBackPings >= 4.8)
-                tags.Add("急性子");
+            if (b.SurrenderRate >= 22) tags.Add($"对局以投降结束 {b.SurrenderRate:F0}%");
+            if (b.AvgMissingPings >= 2.6) tags.Add($"场均问号 {b.AvgMissingPings:F1}");
+            if (b.AvgVisionPings >= 2.2) tags.Add($"场均视野提醒 {b.AvgVisionPings:F1}");
+            if (b.AvgGetBackPings >= 3) tags.Add($"场均撤退 {b.AvgGetBackPings:F1}");
+            if (b.AvgDangerPings >= 2.2) tags.Add($"场均危险 {b.AvgDangerPings:F1}");
 
             var uniqueTags = tags.Distinct().ToList();
             // 不带 []，外面消息自己加
@@ -355,6 +331,7 @@ namespace League.Parsers
         /// <summary>
         /// 确保 Factory 已初始化，防止空引用
         /// </summary>
+        [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_factory))]
         private void EnsureFactoryInitialized()
         {
             if (_factory == null)

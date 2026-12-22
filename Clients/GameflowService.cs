@@ -18,11 +18,11 @@ namespace League.Clients
         /// <summary>
         /// 获取当前游戏流程阶段
         /// </summary>
-        public async Task<string> GetGameflowPhaseAsync()
+        public async Task<string?> GetGameflowPhaseAsync()
         {
             try
             {
-                var response = await _client.GetAsync("/lol-gameflow/v1/gameflow-phase");
+                using var response = await _client.GetAsync("/lol-gameflow/v1/gameflow-phase");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -37,7 +37,7 @@ namespace League.Clients
                 Debug.WriteLine($"[LCU] 请求超时: {ex.Message}");
                 return null;
             }
-            catch (HttpRequestException ex) 
+            catch (HttpRequestException)
             {
                 Debug.WriteLine($"由于目标计算机积极拒绝，无法连接。");
                 return null;
@@ -52,11 +52,11 @@ namespace League.Clients
         /// <summary>
         /// 获取英雄选择会话信息
         /// </summary>
-        public async Task<JObject> GetChampSelectSessionAsync()
+        public async Task<JObject?> GetChampSelectSessionAsync()
         {
             try
             {
-                var response = await _client.GetAsync("/lol-champ-select/v1/session");
+                using var response = await _client.GetAsync("/lol-champ-select/v1/session");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -81,11 +81,11 @@ namespace League.Clients
         /// <summary>
         /// 获取完整游戏会话信息
         /// </summary>
-        public async Task<JObject> GetGameSessionAsync()
+        public async Task<JObject?> GetGameSessionAsync()
         {
             try
             {
-                var response = await _client.GetAsync("/lol-gameflow/v1/session");
+                using var response = await _client.GetAsync("/lol-gameflow/v1/session");
 
                 if (!response.IsSuccessStatusCode)
                 {

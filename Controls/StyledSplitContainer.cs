@@ -8,6 +8,7 @@ namespace League.Controls
 
         [Category("自定义样式")]
         [Description("设置分隔线颜色")]
+        [System.ComponentModel.DefaultValue(typeof(Color), "200, 200, 200")]
         public Color SplitterColor
         {
             get { return _splitterColor; }

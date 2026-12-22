@@ -203,8 +203,7 @@ namespace League.Services
         {
             try
             {
-                return await Task.Run(async () => await Globals.lcuClient.GetGameflowPhase())
-                                 .WaitAsync(TimeSpan.FromSeconds(3));
+                return await Globals.lcuClient.GetGameflowPhase().WaitAsync(TimeSpan.FromSeconds(3)) ?? "Unknown";
             }
             catch
             {

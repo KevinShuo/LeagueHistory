@@ -5,11 +5,27 @@ namespace League.Controls
 {
     public partial class PlayerCardControl : UserControl
     {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Ally { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal League.Models.PlayerMatchInfo? InsightInfo { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal Label? Badge { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal string Lane { get; set; } = "未知";
+        internal void Explain(string text)
+        {
+            if (Badge != null) _nameToolTip.SetToolTip(Badge, text);
+        }
         public bool IsLoading { get; private set; }
         // 用来精准判断“这个卡片到底属于谁、选了什么英雄”
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public long CurrentSummonerId { get; set; } = 0;
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public int CurrentChampionId { get; set; } = 0;
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public string CurrentPuuId { get; set; } ="";
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public int RetryCount { get; set; } = 0;
 
         // 保存完整玩家名称
@@ -28,7 +44,8 @@ namespace League.Controls
             lblPlayerName.Cursor = Cursors.Hand;   // 鼠标变成手型，提示可点击
 
             // 初始化 Tooltip 属性（可选优化）
-            _nameToolTip.AutoPopDelay = 4000;
+            PrepareCard();
+            _nameToolTip.AutoPopDelay = 12000;
             _nameToolTip.InitialDelay = 300;      // 悬停多久开始显示（毫秒），越小越灵敏
             _nameToolTip.ReshowDelay = 200;
             _nameToolTip.ShowAlways = true;
@@ -57,19 +74,41 @@ namespace League.Controls
             get { return listViewGames; }
         }
 
-        public void SetAvatarOnly(Image avatar)
+        private Image? ownedAvatar;
+        private int avatarGeneration;
+
+        public void SetAvatarOnly(Image? avatar)
         {
-            if (avatar != null && picHero != null)
+            avatarGeneration++;
+            var previous = ownedAvatar;
+            ownedAvatar = avatar == null ? null : (Image)avatar.Clone();
+            picHero.Image = ownedAvatar;
+            previous?.Dispose();
+        }
+
+        internal async Task LoadAvatar(int hero)
+        {
+            SetAvatarOnly(null);
+            if (hero <= 0) return;
+            int generation = avatarGeneration;
+            try
             {
-                picHero.Image = (Image)avatar.Clone();
+                using var image = await FormMain.Globals.resLoading.GetChampionIconAsync(hero);
+                if (image == null || IsDisposed || !IsHandleCreated) return;
+                void Apply()
+                {
+                    if (!IsDisposed && generation == avatarGeneration && hero == CurrentChampionId) SetAvatarOnly(image);
+                }
+                if (InvokeRequired) await InvokeAsync(Apply); else Apply();
             }
+            catch (Exception e) { Infrastructure.AppEvents.Failed("card.icon",e); }
         }
 
         /// <summary>
         /// 设置玩家信息
         /// </summary>
         /// <param name="fullName">完整名称（带#标签），用于点击复制。如果为 null 则使用 playerName</param>
-        public void SetPlayerInfo(string playerName, string soloRank, string flexRank, Image heroImage, string isPublic, List<ListViewItem> recentGames, Color nameColor, long summonerId = 0, int championId = 0, string puuid = "", string fullName = null, int summonerLevel = 0)
+        public void SetPlayerInfo(string playerName, string soloRank, string flexRank, Image? heroImage, string isPublic, List<ListViewItem> recentGames, Color nameColor, long summonerId = 0, int championId = 0, string puuid = "", string? fullName = null, int summonerLevel = 0)
         {
             // 保存关键标识（最重要！）
             CurrentSummonerId = summonerId;
@@ -85,28 +124,12 @@ namespace League.Controls
             // 设置 Tooltip（鼠标悬停提示）,只对真正有完整名称的玩家显示提示
             UpdateNameToolTip();
 
-            // 设置同组队玩家颜色
-            lblPlayerName.LinkColor = nameColor;
-            lblPlayerName.VisitedLinkColor = nameColor;
-            lblPlayerName.ActiveLinkColor = nameColor;
-
-            // 设置加粗字体
-            // 最好先保存原来的字体信息
-            var oldFont = lblPlayerName.Font;
-
-            // 重新创建粗体字体
-            lblPlayerName.Font = new Font(
-                oldFont.FontFamily,
-                oldFont.Size,
-                FontStyle.Bold
-            );
-
-            lblPlayerName.BorderStyle = BorderStyle.FixedSingle;
+            NameTint(nameColor);
 
             lblSoloRank.Text = $"{soloRank}";
             lblFlexRank.Text = $"{flexRank}";
             lblPrivacyStatus.Text = $"{isPublic}";
-            picHero.Image = heroImage;
+            SetAvatarOnly(heroImage);
 
             // 等级角标
             SetSummonerLevel(summonerLevel);
@@ -181,7 +204,7 @@ namespace League.Controls
         /// <summary>
         /// 点击玩家名字 → 复制完整名称到剪贴板
         /// </summary>
-        private void LblPlayerName_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+        private void LblPlayerName_LinkClicked(object? sender, LinkLabelLinkClickedEventArgs e)
         {
             // 隐藏/加载/失败状态不复制
             if (string.IsNullOrWhiteSpace(_fullPlayerName) ||
@@ -275,7 +298,7 @@ namespace League.Controls
                 {
                     var pic = new PictureBox
                     {
-                        Size = new Size(20, 20),
+                        Size = new Size(D(20), D(20)),
                         SizeMode = PictureBoxSizeMode.Zoom,
                         Margin = new Padding(1, 0, 1, 0),
                         Cursor = Cursors.Hand

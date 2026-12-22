@@ -103,7 +103,7 @@ namespace League.Clients
         /// <summary>
         /// 发送POST请求
         /// </summary>
-        public async Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent content = null)
+        public async Task<HttpResponseMessage> PostAsync(string requestUri, HttpContent? content = null)
         {
             return await _httpClient.PostAsync(requestUri, content);
         }

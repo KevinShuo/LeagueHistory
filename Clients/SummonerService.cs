@@ -20,11 +20,11 @@ namespace League.Clients
         /// <summary>
         /// 根据召唤师名称查询召唤师信息
         /// </summary>
-        public async Task<JObject> GetSummonerByNameAsync(string summonerName)
+        public async Task<JObject?> GetSummonerByNameAsync(string summonerName)
         {
             try
             {
-                var response = await _client.GetAsync($"/lol-summoner/v1/summoners?name={Uri.EscapeDataString(summonerName)}");
+                using var response = await _client.GetAsync($"/lol-summoner/v1/summoners?name={Uri.EscapeDataString(summonerName)}");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -49,7 +49,7 @@ namespace League.Clients
         /// <summary>
         /// 根据召唤师ID查询召唤师信息
         /// </summary>
-        //public async Task<JObject> GetSummonerByIdAsync(string summonerId)
+        //public async Task<JObject?> GetSummonerByIdAsync(string summonerId)
         //{
         //    if (string.IsNullOrEmpty(summonerId))
         //    {
@@ -64,7 +64,7 @@ namespace League.Clients
 
         //    try
         //    {
-        //        var response = await _client.GetAsync($"/lol-summoner/v1/summoners/{summonerId}");
+        //        using var response = await _client.GetAsync($"/lol-summoner/v1/summoners/{summonerId}");
 
         //        if (!response.IsSuccessStatusCode)
         //        {
@@ -94,7 +94,7 @@ namespace League.Clients
         /// <summary>
         /// 根据召唤师ID查询召唤师信息（带轻量重试，适配不稳定网络）
         /// </summary>
-        public async Task<JObject> GetSummonerByIdAsync(string summonerId, int maxRetry = 3)
+        public async Task<JObject?> GetSummonerByIdAsync(string summonerId, int maxRetry = 3)
         {
             if (string.IsNullOrEmpty(summonerId))
                 return null;
@@ -107,7 +107,7 @@ namespace League.Clients
             {
                 try
                 {
-                    var response = await _client.GetAsync($"/lol-summoner/v1/summoners/{summonerId}");
+                    using var response = await _client.GetAsync($"/lol-summoner/v1/summoners/{summonerId}");
 
                     if (response.IsSuccessStatusCode)
                     {
@@ -143,7 +143,7 @@ namespace League.Clients
         /// <summary>
         /// 根据 PUUID 查询召唤师信息（SID=0 时的名字兜底）
         /// </summary>
-        public async Task<JObject> GetSummonerByPuuidAsync(string puuid, int maxRetry = 3)
+        public async Task<JObject?> GetSummonerByPuuidAsync(string puuid, int maxRetry = 3)
         {
             if (string.IsNullOrWhiteSpace(puuid) || puuid.Length < 10)
                 return null;
@@ -153,7 +153,7 @@ namespace League.Clients
                 try
                 {
                     // 使用此接口可以根据puuid拿到玩家名称，已验证
-                    var response = await _client.GetAsync(
+                    using var response = await _client.GetAsync(
                         $"/lol-summoner/v2/summoners/puuid/{Uri.EscapeDataString(puuid)}");
 
                     if (response.IsSuccessStatusCode)
@@ -185,11 +185,11 @@ namespace League.Clients
         /// <summary>
         /// 获取当前登录召唤师信息
         /// </summary>
-        public async Task<JObject> GetCurrentSummonerAsync()
+        public async Task<JObject?> GetCurrentSummonerAsync()
         {
             try
             {
-                var response = await _client.GetAsync("/lol-summoner/v1/current-summoner");
+                using var response = await _client.GetAsync("/lol-summoner/v1/current-summoner");
 
                 if (!response.IsSuccessStatusCode)
                 {

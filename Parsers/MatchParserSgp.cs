@@ -7,23 +7,14 @@ namespace League.Parsers
 {
     public class MatchParserSgp
     {
-        private class ResourceInfo
-        {
-            public Image Image { get; set; }
-
-            public string Name { get; set; }
-
-            public string Description { get; set; }
-        }
-
         private const int MAX_CONCURRENT_PARSING = 10;  // 增加到10
 
         private static readonly SemaphoreSlim _semaphore = new SemaphoreSlim(MAX_CONCURRENT_PARSING, MAX_CONCURRENT_PARSING);
 
-        public event Action<string> PlayerIconClicked;
+        public event Action<string>? PlayerIconClicked;
 
         // 修改解析方法，使用 SemaphoreSlim 替代 lock
-        public async Task<Panel> ParseGameToPanelFromSgpAsync(JObject game, string summonerId, string gameName, string tagLine, int index)
+        public async Task<Panel?> ParseGameToPanelFromSgpAsync(JObject game, string summonerId, string gameName, string tagLine, int index)
         {
             // 使用 SemaphoreSlim 控制并发，而不是直接跳过
             await _semaphore.WaitAsync();
@@ -31,13 +22,13 @@ namespace League.Parsers
             {
                 if (game == null)
                 {
-                    return CreateEmptyPanel();
+                    return null;
                 }
 
-                MatchInfo matchInfo = await ParseGameDataLightweight(game, summonerId, gameName, tagLine, index);
+                var matchInfo = await ParseGameDataLightweight(game, summonerId, gameName, tagLine, index);
                 if (matchInfo == null)
                 {
-                    return CreateEmptyPanel();
+                    return null;
                 }
 
                 MatchListPanel panel = new MatchListPanel(matchInfo);
@@ -50,69 +41,72 @@ namespace League.Parsers
             catch (Exception ex)
             {
                 Debug.WriteLine($"解析异常: {ex}");
-                return CreateEmptyPanel();
+                return null;
             }
             finally
             {
-                game?.RemoveAll();
-                game = null;
                 _semaphore.Release();
             }
         }
 
-        private async Task<MatchInfo> ParseGameDataLightweight(JObject game, string summonerId, string gameName, string tagLine, int index)
+        private async Task<MatchInfo?> ParseGameDataLightweight(JObject game, string summonerId, string gameName, string tagLine, int index)
         {
             var (gameJson, participants) = ParseJsonStructure(game);
             if (participants == null || participants.Count == 0)
             {
                 return null;
             }
-            List<JObject> allParticipants = participants.Cast<JObject>().ToList();
-            JObject selfParticipant = FindSelfParticipant(allParticipants, summonerId, gameName, tagLine);
-            if (selfParticipant == null)
+            var allParticipants = participants.OfType<JObject>().ToList();
+            var selfParticipant = FindSelfParticipant(allParticipants, summonerId, gameName, tagLine);
+            if (selfParticipant == null || selfParticipant.Value<bool?>("win") is not bool won) return null;
+            var info = gameJson["info"] as JObject ?? gameJson;
+            var gameId = info.Value<long?>("gameId") ?? gameJson.Value<long?>("gameId") ?? 0;
+            var stamp = info.Value<long?>("gameStartTimestamp") ?? info.Value<long>("gameCreation");
+            var start = stamp <= 0 ? "未知时间" : (stamp < 10000000000
+                ? DateTimeOffset.FromUnixTimeSeconds(stamp) : DateTimeOffset.FromUnixTimeMilliseconds(stamp))
+                .LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+            var (mode, queueId) = ExtractGameMode(info);
+            var currPuuid = selfParticipant["puuid"]?.ToString() ?? "";
+            // Avoid a spurious first place when the response is partial or a metric is unavailable.
+            string Metric(Func<JObject, double?> select, bool percent = false)
             {
-                return null;
+                if (select(selfParticipant) is not double own || !double.IsFinite(own)) return "—";
+                var text = percent ? $"{own:P0}" : $"{own / 1000:0.#}K";
+                var values = allParticipants.Select(select).OfType<double>().Where(double.IsFinite).ToArray();
+                if (values.Length < 2 || values.Length != participants.Count ||
+                    (queueId is "q_420" or "q_440" or "q_450" && values.Length != 10)) return text;
+                return $"{text} |{1 + values.Count(n => n > own + 1E-06)}";
             }
-            long gameId = ((long?)gameJson["gameId"]).GetValueOrDefault();
-            (string currPuuid, string currSummonerId, bool isWin, int teamId, int duration, DateTime createTime, int kills, int deaths, int assists, int goldEarned, int damageToChampions, double killParticipation, string mode, string queueId)? basicData = ExtractBasicMatchData(gameJson, selfParticipant, participants);
-            if (!basicData.HasValue)
+            var resources = await LoadEssentialResourcesSimple(selfParticipant);
+            var augments = await LoadAllPlayersAugmentsAsync(allParticipants);
+            var matchInfo = new MatchInfo
             {
-                return null;
-            }
-            (string, string, bool, int, int, DateTime, int, int, int, int, int, double, string, string) value = basicData.Value;
-            string currPuuid = value.Item1;
-            string currSummonerId = value.Item2;
-            bool isWin = value.Item3;
-            int teamId = value.Item4;
-            int duration = value.Item5;
-            DateTime createTime = value.Item6;
-            int kills = value.Item7;
-            int deaths = value.Rest.Item1;
-            int assists = value.Rest.Item2;
-            int goldEarned = value.Rest.Item3;
-            int damageToChampions = value.Rest.Item4;
-            double killParticipation = value.Rest.Item5;
-            string mode = value.Rest.Item6;
-            string queueId = value.Rest.Item7;
-            (int, int, int) tuple2 = CalculateRanks(participants, selfParticipant, damageToChampions, goldEarned, killParticipation);
-            int damageRank = tuple2.Item1;
-            int goldRank = tuple2.Item2;
-            int kpRank = tuple2.Item3;
-            (int, string) tuple3 = ExtractDamageTakenData(selfParticipant, participants);
-            _ = tuple3.Item1;
-            string damageTakenText = tuple3.Item2;
-            (Image champIcon, string champName, Image spellImg1, Image spellImg2, string spellName1, string spellDesc1, string spellName2, string spellDesc2, RuneInfo[] primaryRunes, RuneInfo[] secondaryRunes, RuneInfo[] statRunes, Item[] items) resources = await LoadEssentialResourcesSimple(selfParticipant);
-
-            // 修改：加载所有玩家的海克斯符文
-            var allPlayersAugments = await LoadAllPlayersAugmentsAsync(allParticipants);
-            var selfAugments = allPlayersAugments.ContainsKey(currPuuid) ? allPlayersAugments[currPuuid] : Array.Empty<RuneInfo>();
-
-            MatchInfo matchInfo = CreateMatchInfo(index, gameId, currPuuid, currSummonerId, isWin, teamId, duration, createTime, kills, deaths, assists, $"{damageToChampions / 1000f:0.#}K |{damageRank}", $"{goldEarned / 1000f:0.#}K |{goldRank}", $"{killParticipation:P0} |{kpRank}", damageTakenText, mode, queueId, resources.champIcon, resources.champName, resources.spellImg1, resources.spellImg2, resources.primaryRunes, resources.secondaryRunes, resources.statRunes, resources.items, gameName.Contains("#") ? gameName.Substring(0, gameName.IndexOf('#')) : gameName, game, allParticipants, selfAugments, allPlayersAugments);
-            matchInfo.SpellNames[0] = resources.spellName1;
-            matchInfo.SpellDescriptions[0] = resources.spellDesc1;
-            matchInfo.SpellNames[1] = resources.spellName2;
-            matchInfo.SpellDescriptions[1] = resources.spellDesc2;
-            await LoadTeamMembers(matchInfo, allParticipants, summonerId, gameName, tagLine);
+                Index = index, GameId = gameId, CurrPuuid = currPuuid,
+                CurrSummonerId = selfParticipant["summonerId"]?.ToString() ?? "",
+                ResultText = won ? "胜利" : "失败", Mode = mode, QueueId = queueId, GameTime = start,
+                DurationText = FormatDuration(info.Value<int?>("gameDuration") ?? info.Value<int>("gameLength")),
+                HeroIcon = resources.champIcon, ChampionName = resources.champName,
+                Kills = selfParticipant.Value<int>("kills"), Deaths = selfParticipant.Value<int>("deaths"),
+                Assists = selfParticipant.Value<int>("assists"),
+                DamageText = Metric(p => p.Value<double?>("totalDamageDealtToChampions")),
+                GoldText = Metric(p => p.Value<double?>("goldEarned")),
+                KPPercentage = Metric(p => (p["challenges"] as JObject)?.Value<double?>("killParticipation")
+                    ?? p.Value<double?>("killParticipation"), true),
+                DamageTakenText = Metric(p => p.Value<double?>("totalDamageTaken")),
+                SummonerSpells = [resources.spellImg1, resources.spellImg2],
+                SpellNames = [resources.spellName1, resources.spellName2],
+                SpellDescriptions = [resources.spellDesc1, resources.spellDesc2],
+                Items = resources.items, PrimaryRunes = resources.primaryRunes,
+                SecondaryRunes = resources.secondaryRunes, StatRunes = resources.statRunes,
+                AllPlayersAugments = augments, Augments = augments.GetValueOrDefault(currPuuid) ?? [],
+                AllParticipants = allParticipants,
+                SelfPlayer = new PlayerInfo
+                {
+                    FullName = gameName.Split('#')[0], Puuid = currPuuid, Avatar = resources.champIcon,
+                    TeamId = selfParticipant.Value<int>("teamId"), IsSelf = true
+                }
+            };
+            await LoadTeamMembers(matchInfo, allParticipants, selfParticipant);
             return matchInfo;
         }
 
@@ -122,18 +116,18 @@ namespace League.Parsers
             var allAugments = new Dictionary<string, RuneInfo[]>();
 
             // 使用信号量限制并发数
-            var semaphore = new SemaphoreSlim(5);
+            using var semaphore = new SemaphoreSlim(5);
             var tasks = allParticipants.Select(async participant =>
             {
                 await semaphore.WaitAsync();
                 try
                 {
-                    string puuid = participant["puuid"]?.ToString();
+                    var puuid = participant["puuid"]?.ToString();
                     if (!string.IsNullOrEmpty(puuid))
                     {
                         int[] augmentIds = ExtractAugments(participant);
                         var augments = await LoadAugmentsAsync(augmentIds);
-                        allAugments[puuid] = augments;
+                        lock (allAugments) allAugments[puuid] = augments;
                     }
                 }
                 finally
@@ -155,7 +149,7 @@ namespace League.Parsers
             }
 
             // 使用并发加载，但限制并发数避免过多网络请求
-            var semaphore = new SemaphoreSlim(3); // 限制同时下载3个图标
+            using var semaphore = new SemaphoreSlim(3); // 限制同时下载3个图标
             var tasks = augmentIds.Where(id => id > 0).Select(async id =>
             {
                 await semaphore.WaitAsync();
@@ -186,7 +180,7 @@ namespace League.Parsers
             });
 
             var results = await Task.WhenAll(tasks);
-            return results.Where(r => r != null).ToArray();
+            return results.OfType<RuneInfo>().ToArray();
         }
         
 
@@ -212,158 +206,38 @@ namespace League.Parsers
         }
 
 
-        private (JObject gameJson, JArray participants) ParseJsonStructure(JObject game)
+        private static (JObject gameJson, JArray? participants) ParseJsonStructure(JObject game)
         {
-            JObject gameJson = null;
-            JArray participants = null;
-            if (game["json"] != null)
-            {
-                gameJson = game["json"] as JObject;
-                participants = gameJson?["participants"] as JArray ?? gameJson?["info"]?["participants"] as JArray;
-            }
-            else
-            {
-                gameJson = game;
-                participants = game["participants"] as JArray ?? game["info"]?["participants"] as JArray;
-            }
-            return (gameJson, participants);
+            var data = game["json"] as JObject ?? game;
+            var players = data["participants"] as JArray ?? (data["info"] as JObject)?["participants"] as JArray;
+            return (data, players);
         }
 
-        
-        private JObject FindSelfParticipant(List<JObject> participants, string summonerId, string gameName, string tagLine)
+        private static JObject? FindSelfParticipant(List<JObject> participants, string account, string gameName, string tagLine)
         {
-            if (participants == null || participants.Count == 0)
+            // Only accept a unique identity. Renamed or hidden players must not inherit the first row.
+            static bool Equal(JObject p, string key, string expected) =>
+                string.Equals(p[key]?.ToString(), expected, StringComparison.OrdinalIgnoreCase);
+            JObject? Unique(Func<JObject, bool> match)
             {
-                return null;
+                var candidates = participants.Where(match).Take(2).ToArray();
+                return candidates.Length == 1 ? candidates[0] : null;
             }
 
-            JObject self = null;
-
-            // 方案1：优先使用summonerId进行精确匹配（最可靠）
-            if (!string.IsNullOrEmpty(summonerId))
+            if (Insights.Game.Known(account))
             {
-                self = participants.FirstOrDefault((p) =>
-                    string.Equals(p["summonerId"]?.ToString(), summonerId, StringComparison.OrdinalIgnoreCase));
-
-                if (self != null)
-                {
-                    //Debug.WriteLine($"✅ 通过SummonerId找到玩家: {summonerId}");
-                    return self;
-                }
-                else
-                {
-                    Debug.WriteLine($"⚠ SummonerId匹配失败: {summonerId}");
-                }
+                var byId = Unique(p => Equal(p, "puuid", account) || Equal(p, "summonerId", account));
+                if (byId != null) return byId;
+                if (!long.TryParse(account, out _) && participants.Any(p => Insights.Game.Known(p["puuid"]?.ToString())))
+                    return null;
             }
-
-            // 方案2：如果summonerId匹配失败，尝试通过puuid匹配（第二可靠）
-            // 如果需要，你可以在这里添加puuid匹配逻辑
-
-            // 方案3：传统名称匹配（作为fallback）
-            // 保持原有的名称匹配逻辑，但只在summonerId匹配失败时使用
-
-            // 尝试完整的Riot ID匹配
-            self = participants.FirstOrDefault((p) =>
-                string.Equals(p["riotIdGameName"]?.ToString(), gameName, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(p["riotIdTagline"]?.ToString(), tagLine, StringComparison.OrdinalIgnoreCase));
-
-            if (self != null)
-            {
-                Debug.WriteLine($"⚠ SummonerId匹配失败，通过Riot ID找到玩家: {gameName}#{tagLine}");
-                return self;
-            }
-
-            // 尝试只匹配gameName
-            self = participants.FirstOrDefault((p) =>
-                string.Equals(p["riotIdGameName"]?.ToString(), gameName, StringComparison.OrdinalIgnoreCase));
-
-            if (self != null)
-            {
-                Debug.WriteLine($"⚠ SummonerId匹配失败，通过Riot GameName找到玩家: {gameName}");
-                return self;
-            }
-
-            // 尝试匹配summonerName
-            self = participants.FirstOrDefault((p) =>
-                string.Equals(p["summonerName"]?.ToString(), gameName, StringComparison.OrdinalIgnoreCase));
-
-            if (self != null)
-            {
-                Debug.WriteLine($"⚠ SummonerId匹配失败，通过SummonerName找到玩家: {gameName}");
-                return self;
-            }
-
-            // 模糊匹配
-            self = participants.FirstOrDefault((p) =>
-                (p["riotIdGameName"]?.ToString() ?? "").IndexOf(gameName, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                (p["summonerName"]?.ToString() ?? "").IndexOf(gameName, StringComparison.OrdinalIgnoreCase) >= 0);
-
-            if (self != null)
-            {
-                Debug.WriteLine($"⚠ SummonerId匹配失败，通过模糊匹配找到玩家: {gameName}");
-                return self;
-            }
-
-            // 如果所有匹配都失败，记录详细信息用于调试
-            Debug.WriteLine($"❌ 所有匹配方法都失败！");
-            Debug.WriteLine($"查找条件: summonerId={summonerId}, gameName={gameName}, tagLine={tagLine}");
-            Debug.WriteLine($"参与者数量: {participants.Count}");
-            Debug.WriteLine($"参与者列表:");
-
-            for (int i = 0; i < participants.Count; i++)
-            {
-                var p = participants[i];
-                string riotName = p["riotIdGameName"]?.ToString();
-                string riotTag = p["riotIdTagline"]?.ToString();
-                string summonerName = p["summonerName"]?.ToString();
-                string participantSummonerId = p["summonerId"]?.ToString();
-                string puuid = p["puuid"]?.ToString();
-
-                Debug.WriteLine($"  [{i}] RiotID: {riotName}#{riotTag} | " +
-                               $"SummonerName: {summonerName} | " +
-                               $"SummonerId: {participantSummonerId} | " +
-                               $"PUUID: {puuid?.Substring(0, Math.Min(8, puuid?.Length ?? 0))}...");
-            }
-
-            // 作为最后的手段，返回第一个参与者
-            Debug.WriteLine("⚠ 使用第一个玩家代替以确保解析不中断。");
-            return participants.FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(gameName)) return null;
+            return Unique(p =>
+                (Equal(p, "riotIdGameName", gameName) || Equal(p, "summonerName", gameName)) &&
+                (string.IsNullOrWhiteSpace(tagLine) || string.IsNullOrWhiteSpace(p["riotIdTagline"]?.ToString()) ||
+                    Equal(p, "riotIdTagline", tagLine)));
         }
 
-
-        private (string currPuuid, string currSummonerId, bool isWin, int teamId, int duration, DateTime createTime, int kills, int deaths, int assists, int goldEarned, int damageToChampions, double killParticipation, string mode, string queueId)? ExtractBasicMatchData(JObject gameJson, JObject selfParticipant, JArray participants)
-        {
-            try
-            {
-                JToken info = gameJson["info"] ?? gameJson;
-                string currPuuid = (string?)selfParticipant["puuid"];
-                string currSummonerId = (string?)selfParticipant["summonerId"];
-                bool isWin = selfParticipant["win"]?.Value<bool>() ?? false;
-                int teamId = selfParticipant["teamId"]?.Value<int>() ?? 100;
-                int duration = info["gameDuration"]?.Value<int>() ?? 0;
-                long gameStart = info["gameStartTimestamp"]?.Value<long>() ?? info["gameCreation"]?.Value<long>() ?? 0;
-                DateTime createTime = gameStart > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(gameStart).LocalDateTime : DateTime.MinValue;
-                int kills = selfParticipant["kills"]?.Value<int>() ?? 0;
-                int deaths = selfParticipant["deaths"]?.Value<int>() ?? 0;
-                int assists = selfParticipant["assists"]?.Value<int>() ?? 0;
-                int goldEarned = selfParticipant["goldEarned"]?.Value<int>() ?? 0;
-                int damageToChampions = selfParticipant["totalDamageDealtToChampions"]?.Value<int>() ?? 0;
-                double killParticipation = (selfParticipant["challenges"]?["killParticipation"]?.Value<double>()).GetValueOrDefault();
-                var (mode, queueId) = ExtractGameMode(info as JObject);
-                return (currPuuid, currSummonerId, isWin, teamId, duration, createTime, kills, deaths, assists, goldEarned, damageToChampions, killParticipation, mode, queueId);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("提取基础数据异常: " + ex.Message);
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// 战绩列表中显示模式信息
-        /// </summary>
-        /// <param name="gameJson"></param>
-        /// <returns></returns>
         /// <summary>
         /// 战绩列表中显示模式信息
         /// </summary>
@@ -373,9 +247,9 @@ namespace League.Parsers
                 ?? gameJson["info"]?["queueId"]?.Value<int>()
                 ?? 0;
             string queueId = queue > 0 ? $"q_{queue}" : "";
-            string gameMode = gameJson["gameMode"]?.ToString()
+            var gameMode = gameJson["gameMode"]?.ToString()
                 ?? gameJson["info"]?["gameMode"]?.ToString();
-            string gameType = gameJson["gameType"]?.ToString()
+            var gameType = gameJson["gameType"]?.ToString()
                 ?? gameJson["info"]?["gameType"]?.ToString();
 
             /* =========================
@@ -495,124 +369,10 @@ namespace League.Parsers
             return ($"未知模式({queue})", queueId);
         }
 
-        private (int damageRank, int goldRank, int kpRank) CalculateRanks(JArray participants, JObject selfParticipant, int selfDamage, int selfGold, double selfKP)
-        {
-            if (participants == null)
-            {
-                return (damageRank: 1, goldRank: 1, kpRank: 1);
-            }
-            var allStats = participants.Cast<JObject>().Select(delegate (JObject p)
-            {
-                int damage = p["totalDamageDealtToChampions"]?.Value<int>() ?? 0;
-                int gold = p["goldEarned"]?.Value<int>() ?? 0;
-                double num = 0.0;
-                JToken jToken = p["challenges"];
-                if (jToken != null)
-                {
-                    num = jToken["killParticipation"]?.Value<double>() ?? 0.0;
-                }
-                if (num == 0.0)
-                {
-                    num = p["killParticipation"]?.Value<double>() ?? 0.0;
-                }
-                return new
-                {
-                    Damage = damage,
-                    Gold = gold,
-                    KP = num
-                };
-            }).ToList();
-            int damageRank = GetRankInt(allStats.Select(s => s.Damage).ToList(), selfDamage);
-            int goldRank = GetRankInt(allStats.Select(s => s.Gold).ToList(), selfGold);
-            int kpRank = GetRankDouble(allStats.Select(s => s.KP).ToList(), selfKP);
-            return (damageRank, goldRank, kpRank);
-        }
-
-        private int GetRankInt(List<int> allValues, int currentValue)
-        {
-            List<int> sorted = allValues.OrderByDescending((v) => v).ToList();
-            for (int i = 0; i < sorted.Count; i++)
-            {
-                if (currentValue == sorted[i])
-                {
-                    return i + 1;
-                }
-            }
-            return sorted.Count;
-        }
-
-        private int GetRankDouble(List<double> allValues, double currentValue, double eps = 1E-06)
-        {
-            List<double> sorted = allValues.OrderByDescending((v) => v).ToList();
-            for (int i = 0; i < sorted.Count; i++)
-            {
-                if (Math.Abs(currentValue - sorted[i]) <= eps)
-                {
-                    return i + 1;
-                }
-            }
-            for (int i2 = 0; i2 < sorted.Count; i2++)
-            {
-                if (currentValue > sorted[i2])
-                {
-                    return i2 + 1;
-                }
-            }
-            return sorted.Count;
-        }
-
-        private int GetRank<T>(List<T> allValues, T currentValue) where T : IComparable
-        {
-            List<T> sorted = allValues.OrderByDescending((v) => v).ToList();
-            for (int i = 0; i < sorted.Count; i++)
-            {
-                if (currentValue.CompareTo(sorted[i]) == 0)
-                {
-                    return i + 1;
-                }
-            }
-            return sorted.Count;
-        }
-
-        private (int damageTaken, string damageTakenText) ExtractDamageTakenData(JObject selfParticipant, JArray participants)
-        {
-            try
-            {
-                int damageTaken = selfParticipant["totalDamageTaken"]?.Value<int>() ?? 0;
-                int damageTakenRank = CalculateDamageTakenRank(participants, damageTaken);
-                string damageTakenText = $"{damageTaken / 1000f:0.#}K |{damageTakenRank}";
-                return (damageTaken, damageTakenText);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("提取承伤数据异常: " + ex.Message);
-                return (damageTaken: 0, damageTakenText: "0K |1");
-            }
-        }
-
-        private int CalculateDamageTakenRank(JArray participants, int selfDamageTaken)
-        {
-            if (participants == null)
-            {
-                return 1;
-            }
-            List<int> allDamageTaken = (from JObject p in participants
-                                        select p["totalDamageTaken"]?.Value<int>() ?? 0).ToList();
-            return GetRank(allDamageTaken, selfDamageTaken);
-        }
-
         private async Task<RuneInfo[]> LoadStatRunesAsync(JObject participant)
         {
-            JToken perks = participant["perks"];
-            if (perks == null)
-            {
-                return new RuneInfo[3];
-            }
-            JToken statPerks = perks["statPerks"];
-            if (statPerks == null)
-            {
-                return new RuneInfo[3];
-            }
+            if (participant["perks"] is not JObject perks || perks["statPerks"] is not JObject statPerks)
+                return [];
             int[] statRuneIds = new int[3]
             {
                 statPerks["offense"]?.Value<int>() ?? 0,
@@ -640,14 +400,14 @@ namespace League.Parsers
             return await Task.WhenAll(statRuneTasks);
         }
 
-        private async Task<(Image champIcon, string champName, Image spellImg1, Image spellImg2, string spellName1, string spellDesc1, string spellName2, string spellDesc2, RuneInfo[] primaryRunes, RuneInfo[] secondaryRunes, RuneInfo[] statRunes, Item[] items)> LoadEssentialResourcesSimple(JObject participant)
+        private async Task<(Image? champIcon, string champName, Image? spellImg1, Image? spellImg2, string spellName1, string spellDesc1, string spellName2, string spellDesc2, RuneInfo[] primaryRunes, RuneInfo[] secondaryRunes, RuneInfo[] statRunes, Item[] items)> LoadEssentialResourcesSimple(JObject participant)
         {
             int championId = participant["championId"]?.Value<int>() ?? 0;
             int spell1Id = participant["spell1Id"]?.Value<int>() ?? 0;
             int spell2Id = participant["spell2Id"]?.Value<int>() ?? 0;
-            Task<(Image image, string name, string description)> championTask = FormMain.Globals.resLoading.GetChampionInfoAsync(championId);
-            Task<(Image image, string name, string description)> spell1Task = FormMain.Globals.resLoading.GetSpellInfoAsync(spell1Id);
-            Task<(Image image, string name, string description)> spell2Task = FormMain.Globals.resLoading.GetSpellInfoAsync(spell2Id);
+            var championTask = FormMain.Globals.resLoading.GetChampionInfoAsync(championId);
+            var spell1Task = FormMain.Globals.resLoading.GetSpellInfoAsync(spell1Id);
+            var spell2Task = FormMain.Globals.resLoading.GetSpellInfoAsync(spell2Id);
             Task<(RuneInfo[] Primary, RuneInfo[] Secondary)> runesTask = LoadRunesSimpleAsync(participant);
             Task<RuneInfo[]> statRunesTask = LoadStatRunesAsync(participant);
             Task<Item[]> itemsTask = LoadItemsSimpleAsync(participant);
@@ -663,30 +423,16 @@ namespace League.Parsers
 
         private async Task<(RuneInfo[] Primary, RuneInfo[] Secondary)> LoadRunesSimpleAsync(JObject participant)
         {
-            JToken perks = participant["perks"];
-            if (perks == null)
-            {
-                return (Primary: null, Secondary: null);
-            }
-            if (!(perks["styles"] is JArray styles))
-            {
-                return (Primary: null, Secondary: null);
-            }
-            JToken primaryStyle = styles.FirstOrDefault((s) => s["description"]?.ToString() == "primaryStyle");
-            return new ValueTuple<RuneInfo[], RuneInfo[]>(item2: await LoadRuneStyleAsync(styles.FirstOrDefault((s) => s["description"]?.ToString() == "subStyle"), 2), item1: await LoadRuneStyleAsync(primaryStyle, 4));
+            if (participant["perks"] is not JObject perks || perks["styles"] is not JArray styles)
+                return ([], []);
+            JObject? Style(string name) => styles.OfType<JObject>().FirstOrDefault(s => s["description"]?.ToString() == name);
+            return (await LoadRuneStyleAsync(Style("primaryStyle"), 4), await LoadRuneStyleAsync(Style("subStyle"), 2));
         }
 
-        private async Task<RuneInfo[]> LoadRuneStyleAsync(JToken style, int maxCount)
+        private async Task<RuneInfo[]> LoadRuneStyleAsync(JObject? style, int maxCount)
         {
-            if (style == null)
-            {
-                return null;
-            }
-            if (!(style["selections"] is JArray selections))
-            {
-                return null;
-            }
-            IEnumerable<Task<RuneInfo>> runeTasks = selections.Cast<JObject>().Take(maxCount).Select(async delegate (JObject selection)
+            if (style?["selections"] is not JArray selections) return [];
+            var runeTasks = selections.OfType<JObject>().Take(maxCount).Select(async delegate (JObject selection)
             {
                 int runeId = selection["perk"]?.Value<int>() ?? 0;
                 if (runeId <= 0)
@@ -705,12 +451,12 @@ namespace League.Parsers
                     Description = description
                 };
             });
-            return (await Task.WhenAll(runeTasks)).Where((r) => r != null).ToArray();
+            return (await Task.WhenAll(runeTasks)).OfType<RuneInfo>().ToArray();
         }
 
         private async Task<Item[]> LoadItemsSimpleAsync(JObject participant)
         {
-            IEnumerable<Task<Item>> itemTasks = Enumerable.Range(0, 6).Select(async delegate (int i)
+            var itemTasks = Enumerable.Range(0, 6).Select(async delegate (int i)
             {
                 int itemId = participant[$"item{i}"]?.Value<int>() ?? 0;
                 if (itemId <= 0)
@@ -726,18 +472,17 @@ namespace League.Parsers
                     Description = desc
                 };
             });
-            return (await Task.WhenAll(itemTasks)).Where((item) => item != null).ToArray();
+            return (await Task.WhenAll(itemTasks)).OfType<Item>().ToArray();
         }
 
-        private async Task LoadTeamMembers(MatchInfo matchInfo, List<JObject> participants, string summonerId, string selfGameName, string selfTagLine)
+        private async Task LoadTeamMembers(MatchInfo matchInfo, List<JObject> participants, JObject self)
         {
             List<PlayerInfo> blueTeam = new List<PlayerInfo>();
             List<PlayerInfo> redTeam = new List<PlayerInfo>();
 
             foreach (JObject participant in participants)
             {
-                // 传入summonerId到CreatePlayerInfo
-                PlayerInfo player = await CreatePlayerInfo(participant, summonerId, selfGameName, selfTagLine);
+                var player = await CreatePlayerInfo(participant, ReferenceEquals(participant, self));
                 if (player != null)
                 {
                     if (player.TeamId == 100)
@@ -756,24 +501,23 @@ namespace League.Parsers
         }
 
         // 更新CreatePlayerInfo方法签名
-        private async Task<PlayerInfo> CreatePlayerInfo(JObject participant, string summonerId, string selfGameName, string selfTagLine)
+        private async Task<PlayerInfo?> CreatePlayerInfo(JObject participant, bool isSelf)
         {
             try
             {
                 string fullName = GetDisplayNameFromParticipant(participant);
                 int champId = participant["championId"]?.Value<int>() ?? 0;
-                int teamId = participant["teamId"]?.Value<int>() ?? 100;
+                int teamId = participant["teamId"]?.Value<int>() ?? 0;
                 long participantSummonerId = participant["summonerId"]?.Value<long>() ?? 0;
 
                 var tuple = await FormMain.Globals.resLoading.GetChampionInfoAsync(champId);
                 var (champIcon, _, _) = tuple;
 
-                // 使用新的CheckIsSelf方法
-                bool isSelf = CheckIsSelf(participant, summonerId, selfGameName, selfTagLine);
-
                 return new PlayerInfo
                 {
                     FullName = fullName,
+                    ChampionId = champId,
+                    Puuid = participant["puuid"]?.ToString() ?? "",
                     Avatar = champIcon,
                     SummonerId = participantSummonerId,
                     TeamId = teamId,
@@ -794,8 +538,8 @@ namespace League.Parsers
             {
                 return "Unknown";
             }
-            string riotName = p["riotIdGameName"]?.ToString();
-            string summonerName = p["summonerName"]?.ToString();
+            var riotName = p["riotIdGameName"]?.ToString();
+            var summonerName = p["summonerName"]?.ToString();
             if (!string.IsNullOrWhiteSpace(riotName))
             {
                 return riotName;
@@ -807,75 +551,6 @@ namespace League.Parsers
             return "Unknown";
         }
 
-        private bool CheckIsSelf(JObject p, string summonerId, string gameName, string selfTagLine)
-        {
-            // 优先使用summonerId检查
-            if (!string.IsNullOrEmpty(summonerId))
-            {
-                string participantSummonerId = p["summonerId"]?.ToString();
-                if (!string.IsNullOrEmpty(participantSummonerId))
-                {
-                    return string.Equals(participantSummonerId, summonerId, StringComparison.OrdinalIgnoreCase);
-                }
-            }
-
-            // 如果summonerId不可用，fallback到名称匹配
-            string playerRiotName = p["riotIdGameName"]?.ToString();
-            string playerSummoner = p["summonerName"]?.ToString();
-
-            if (!string.IsNullOrEmpty(playerRiotName))
-            {
-                return string.Equals(playerRiotName, gameName, StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (!string.IsNullOrEmpty(playerSummoner))
-            {
-                return string.Equals(playerSummoner, gameName, StringComparison.OrdinalIgnoreCase);
-            }
-
-            return false;
-        }
-
-        private MatchInfo CreateMatchInfo(int index, long gameId, string currPuuid, string currSummonerId, bool isWin, int teamId, int duration, DateTime createTime, int kills, int deaths, int assists, string damageText, string goldText, string kpText, string damageTakenText, string mode, string queueId, Image champIcon, string champName, Image spellImg1, Image spellImg2, RuneInfo[] primaryRunes, RuneInfo[] secondaryRunes, RuneInfo[] statRunes, Item[] items, string selfName, JObject rawGameData, List<JObject> allParticipants, RuneInfo[] augments, Dictionary<string, RuneInfo[]> allPlayersAugments)
-        {
-            MatchInfo matchInfo = new MatchInfo();
-            matchInfo.Index = index;
-            matchInfo.GameId = gameId;
-            matchInfo.CurrPuuid = currPuuid;
-            matchInfo.CurrSummonerId = currSummonerId;
-            matchInfo.ResultText = isWin ? "胜利" : "失败";
-            matchInfo.DurationText = FormatDuration(duration);
-            matchInfo.Mode = mode;
-            matchInfo.QueueId = queueId;
-            matchInfo.GameTime = createTime > DateTime.MinValue ? createTime.ToString("yyyy-MM-dd HH:mm") : "未知时间";
-            matchInfo.HeroIcon = champIcon;
-            matchInfo.ChampionName = champName;
-            matchInfo.Kills = kills;
-            matchInfo.Deaths = deaths;
-            matchInfo.Assists = assists;
-            matchInfo.DamageText = damageText;
-            matchInfo.GoldText = goldText;
-            matchInfo.KPPercentage = kpText;
-            matchInfo.DamageTakenText = damageTakenText;
-            matchInfo.SummonerSpells = new Image[2] { spellImg1, spellImg2 };
-            matchInfo.Items = items ?? new Item[0];
-            matchInfo.PrimaryRunes = primaryRunes ?? new RuneInfo[0];
-            matchInfo.SecondaryRunes = secondaryRunes ?? new RuneInfo[0];
-            matchInfo.Augments = augments ?? Array.Empty<RuneInfo>();  // 当前玩家的海克斯符文
-            matchInfo.AllPlayersAugments = allPlayersAugments ?? new Dictionary<string, RuneInfo[]>(); // 所有玩家的海克斯符文
-            matchInfo.StatRunes = statRunes ?? new RuneInfo[3];
-            matchInfo.BlueTeam = new List<PlayerInfo>();
-            matchInfo.RedTeam = new List<PlayerInfo>();
-            matchInfo.SelfPlayer = new PlayerInfo
-            {
-                FullName = selfName,
-                Avatar = champIcon,
-                TeamId = teamId,
-                IsSelf = true
-            };
-            matchInfo.AllParticipants = allParticipants;
-            return matchInfo;
-        }
 
         private string FormatDuration(int duration)
         {
@@ -888,12 +563,5 @@ namespace League.Parsers
             return $"{minutes}分{seconds}秒";
         }
 
-        private Panel CreateEmptyPanel()
-        {
-            return new Panel
-            {
-                Size = new Size(0, 0)
-            };
-        }
     }
 }

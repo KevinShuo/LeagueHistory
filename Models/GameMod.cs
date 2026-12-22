@@ -3,13 +3,13 @@
     internal class GameMod
     {
         // 根据 queueId 和 gameMode 映射模式名称
-        public static string GetModeName(int? queueId, string gameMode = null)
+        public static string GetModeName(int? queueId, string? gameMode = null)
         {
             // 优先用 queueId 映射（转换为字符串）
             if (queueId.HasValue)
             {
                 string queueKey = queueId.Value.ToString();
-                if (_modeTranslations.TryGetValue(queueKey, out string name))
+                if (_modeTranslations.TryGetValue(queueKey, out var name))
                     return name;
             }
 
@@ -17,7 +17,7 @@
             if (!string.IsNullOrEmpty(gameMode))
             {
                 string modeKey = gameMode.ToUpperInvariant();
-                if (_modeTranslations.TryGetValue(modeKey, out string name))
+                if (_modeTranslations.TryGetValue(modeKey, out var name))
                     return name;
             }
 

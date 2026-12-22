@@ -79,7 +79,7 @@ namespace League.Networking
                 else
                 {
                     var p = group[0];
-                    p.Player.GroupKey = null;
+                    p.Player.GroupKey = "";
                     p.PartyId = null; // 非组队成员，PartyId 置空
                     p.Player.NameColor = Color.Black;
                 }

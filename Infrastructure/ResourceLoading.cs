@@ -16,6 +16,7 @@ namespace League.Infrastructure
         public AugmentResourceLoader Augments { get; private set; }
 
         private ImageCacheService _imageCache;
+        internal long CachedBytes => _imageCache.CachedBytes;
         private ChampionManager? _championManager;
 
         public ResourceLoading()
@@ -28,9 +29,10 @@ namespace League.Infrastructure
             Augments = new AugmentResourceLoader(_imageCache._client, _imageCache);
         }
 
-        public async void loadingResource(LcuSession _lcu)
+        public async Task LoadResourcesAsync(LcuSession _lcu)
         {
-            _lcuClient = _lcu.Client;
+            if (_lcu.Client is not { } client) return;
+            _lcuClient = client;
 
             _imageCache.UpdateClient(_lcuClient);
 

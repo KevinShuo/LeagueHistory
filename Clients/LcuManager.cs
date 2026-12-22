@@ -27,26 +27,27 @@ namespace League.Clients
     {
         public static LcuManager Instance { get; } = new LcuManager();
 
-        public LcuClient HttpClient { get; private set; }
+        public LcuClient? HttpClient { get; private set; }
         public LcuConnectionState State { get; private set; } = LcuConnectionState.Disconnected;
 
         /// <summary>真正可用（HTTP+WS+summoner 就绪）</summary>
-        public event Action Connected;
+        public event Action? Connected;
 
         /// <summary>确认断开（UI 可显示检测中并清面板）</summary>
-        public event Action Disconnected;
+        public event Action? Disconnected;
 
         /// <summary>软重连中（UI 不要 Clear 战绩面板）</summary>
-        public event Action Reconnecting;
+        public event Action? Reconnecting;
 
         /// <summary>游戏阶段变化 (newPhase, oldPhase)</summary>
-        public event Func<string, string, Task> PhaseChanged;
+        public event Func<string, string?, Task>? PhaseChanged;
+        internal event Action<string?>? SummonerChanged;
 
-        private ClientWebSocket _ws;
-        private CancellationTokenSource _cts;
-        private string _port;
-        private string _token;
-        private string _lastPhase;
+        private ClientWebSocket? _ws;
+        private CancellationTokenSource? _cts;
+        private string _port = "";
+        private string _token = "";
+        private string? _lastPhase;
         private bool _isRunning;
         private readonly object _lock = new object();
 
@@ -71,9 +72,9 @@ namespace League.Clients
         private const string HeartbeatPath = "/riotclient/auth-token";
         private const string HeartbeatFallbackPath = "/riotclient/app-name";
 
-        public string Region { get; private set; }
-        public string RsoPlatformId { get; private set; }
-        public string SgpServerId { get; private set; }
+        public string Region { get; private set; } = "";
+        public string RsoPlatformId { get; private set; } = "";
+        public string SgpServerId { get; private set; } = "";
 
         public LcuManager()
         {
@@ -255,14 +256,14 @@ namespace League.Clients
             try
             {
                 if (ProcessCommandLineHelper.TryFindLcuCredentials(
-                        out string port, out string token, out string region, out string rso, out int pid))
+                        out var port, out var token, out var region, out var rso, out int pid))
                 {
                     _port = port;
                     _token = token;
 
                     if (!string.IsNullOrEmpty(region)) Region = region;
                     if (!string.IsNullOrEmpty(rso)) RsoPlatformId = rso;
-                    SgpServerId = SgpServerConfig.BuildSgpServerId(Region, RsoPlatformId);
+                    SgpServerId = SgpServerConfig.BuildSgpServerId(Region, RsoPlatformId) ?? "";
 
                     Debug.WriteLine(
                         $"[LcuManager] 凭证←Ux(PID={pid}) Port={_port}, Region={Region}, Rso={RsoPlatformId}, SgpId={SgpServerId}");
@@ -310,6 +311,7 @@ namespace League.Clients
 
         private async Task ConnectHttpAndWsAsync()
         {
+            if (_cts == null) throw new InvalidOperationException("LCU 尚未启动。");
             var newClient = new LcuClient(_port, _token);
 
             // 建连探测（仅此时用 HTTP，带超时）
@@ -345,6 +347,7 @@ namespace League.Clients
 
             // 订阅 phase（可按需加更多事件）
             await SendWsAsync("[5,\"OnJsonApiEvent_lol-gameflow_v1_gameflow-phase\"]");
+            await SendWsAsync("[5,\"OnJsonApiEvent_lol-summoner_v1_current-summoner\"]");
         }
 
         private async Task<bool> WaitForSummonerReadyAsync(int maxAttempts, int delayMs)
@@ -354,7 +357,8 @@ namespace League.Clients
                 if (_cts == null || _cts.IsCancellationRequested) return false;
                 try
                 {
-                    var response = await HttpClient.GetAsync("/lol-summoner/v1/current-summoner");
+                    if (HttpClient == null) return false;
+                    using var response = await HttpClient.GetAsync("/lol-summoner/v1/current-summoner");
                     if (response.IsSuccessStatusCode)
                     {
                         var json = await response.Content.ReadAsStringAsync();
@@ -381,6 +385,7 @@ namespace League.Clients
         // ==================== WS 接收 + 心跳（心跳失败不立刻杀 WS）====================
         private async Task ReceiveLoopWithHeartbeatAsync()
         {
+            if (_cts == null || HttpClient == null) return;
             var buffer = new byte[16384];
             var messageBuffer = new StringBuilder();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
@@ -497,7 +502,7 @@ namespace League.Clients
                 var getTask = client.GetAsync(path);
                 var finished = await Task.WhenAny(getTask, Task.Delay(TimeSpan.FromSeconds(timeoutSeconds)));
                 if (finished != getTask) return false;
-                var resp = await getTask;
+                using var resp = await getTask;
                 return resp.IsSuccessStatusCode;
             }
             catch
@@ -517,18 +522,25 @@ namespace League.Clients
                 var payload = arr[2] as JObject;
                 if (payload == null) return;
 
-                string uri = payload["uri"]?.ToString();
+                string? uri = payload["uri"]?.ToString();
                 var data = payload["data"];
 
+                if (uri == "/lol-summoner/v1/current-summoner")
+                {
+                    if (payload.Value<string>("eventType") == "Delete") SummonerChanged?.Invoke(null);
+                    else if (data is JObject summoner && summoner.Value<string>("puuid") is { Length: > 0 } id)
+                        SummonerChanged?.Invoke(id);
+                    return;
+                }
                 if (uri == "/lol-gameflow/v1/gameflow-phase" && data != null)
                 {
-                    string phase = data.Type == JTokenType.String
+                    string? phase = data.Type == JTokenType.String
                         ? data.Value<string>()?.Trim('"')
                         : data.ToString();
 
                     if (!string.IsNullOrEmpty(phase) && phase != _lastPhase)
                     {
-                        string oldPhase = _lastPhase;
+                        string? oldPhase = _lastPhase;
                         _lastPhase = phase;
                         Debug.WriteLine($"[LcuManager] Phase: {oldPhase ?? "null"} → {phase}");
                         if (PhaseChanged != null)
@@ -553,7 +565,7 @@ namespace League.Clients
                 string content = (await response.Content.ReadAsStringAsync()).Trim().Trim('"');
                 if (!string.IsNullOrEmpty(content) && content != _lastPhase)
                 {
-                    string old = _lastPhase;
+                    string? old = _lastPhase;
                     _lastPhase = content;
                     if (PhaseChanged != null)
                         await PhaseChanged.Invoke(content, old);
@@ -609,7 +621,10 @@ namespace League.Clients
         {
             try
             {
-                var data = new { Port = port, Token = token, Time = DateTime.Now };
+                var secret = System.Security.Cryptography.ProtectedData.Protect(
+                    System.Text.Encoding.UTF8.GetBytes(token), null,
+                    System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                var data = new { Port = port, EncryptedToken = Convert.ToBase64String(secret), Time = DateTime.Now };
                 File.WriteAllText(_cacheFilePath, JsonConvert.SerializeObject(data, Formatting.Indented));
             }
             catch (Exception ex)
@@ -620,16 +635,18 @@ namespace League.Clients
 
         private bool LoadCache(out string port, out string token)
         {
-            port = null;
-            token = null;
+            port = "";
+            token = "";
             try
             {
                 if (!File.Exists(_cacheFilePath)) return false;
                 var obj = JObject.Parse(File.ReadAllText(_cacheFilePath));
                 var time = obj["Time"]?.ToObject<DateTime>() ?? DateTime.MinValue;
                 if ((DateTime.Now - time).TotalMinutes > CacheValidMinutes) return false;
-                port = obj["Port"]?.ToString();
-                token = obj["Token"]?.ToString();
+                port = obj.Value<string>("Port") ?? "";
+                if (obj.Value<string>("EncryptedToken") is not string encrypted) return false;
+                token = System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(
+                    Convert.FromBase64String(encrypted), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
                 return !string.IsNullOrEmpty(port) && !string.IsNullOrEmpty(token);
             }
             catch

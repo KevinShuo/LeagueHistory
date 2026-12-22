@@ -20,11 +20,12 @@ namespace League.Infrastructure
         {
             string json = await _client.GetStringAsync("/lol-game-data/assets/v1/items.json");
             var list = JsonConvert.DeserializeObject<List<dynamic>>(json);
+            if (list == null) return;
 
             Items.Clear();
             foreach (var i in list)
             {
-                string iconPath = (string?)i.iconPath;
+                string? iconPath = (string?)i.iconPath;
                 if (string.IsNullOrEmpty(iconPath)) continue;
 
                 Items.Add(new Item

@@ -8,9 +8,9 @@ namespace League.Models
         private const string SoloQueueKey = "RANKED_SOLO_5x5";  // 单双排
         private const string FlexQueueKey = "RANKED_FLEX_SR";   // 灵活排位
 
-        public string QueueType { get; private set; }   // 队列类型
-        public string Tier { get; private set; }    // 段位（如：黄金）
-        public string Division { get; private set; }    // 小段（如：IV）
+        public string QueueType { get; private set; } = "";   // 队列类型
+        public string Tier { get; private set; } = "";    // 段位（如：黄金）
+        public string Division { get; private set; } = "";    // 小段（如：IV）
         public int Wins { get; private set; }   // 胜场
         public int Losses { get; private set; } // 负场
         public int LeaguePoints { get; private set; }   // 胜点
@@ -78,7 +78,7 @@ namespace League.Models
         /// <summary>
         /// 从单个队列 JSON 创建实例
         /// </summary>
-        private static RankedStats CreateFromQueueData(JToken queueData)
+        private static RankedStats CreateFromQueueData(JToken? queueData)
         {
             if (queueData == null || !queueData.HasValues)
                 return new RankedStats { Tier = "未定级" };
@@ -143,7 +143,7 @@ namespace League.Models
         /// <summary>
         /// 标准化段位
         /// </summary>
-        private static string NormalizeTier(string rawTier)
+        private static string NormalizeTier(string? rawTier)
         {
             return string.IsNullOrWhiteSpace(rawTier) || rawTier == "NONE"
                 ? "未定级"
@@ -153,7 +153,7 @@ namespace League.Models
         /// <summary>
         /// 标准化小段位
         /// </summary>
-        private static string NormalizeDivision(string rawDivision)
+        private static string NormalizeDivision(string? rawDivision)
         {
             return rawDivision == "NA" || string.IsNullOrEmpty(rawDivision)
                 ? string.Empty

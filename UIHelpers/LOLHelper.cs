@@ -10,9 +10,9 @@ namespace League.UIHelpers
 
         private class LOLPathConfig
         {
-            public string OfficialPath { get; set; }   // 默认启动路径（优先 Launcher\startup_runner.exe）
-            public string WeGamePath { get; set; }     // WeGame 启动路径
-            public string InternationalPath { get; set; } // 外服 RiotClientServices.exe 路径
+            public string? OfficialPath { get; set; }   // 默认启动路径（优先 Launcher\startup_runner.exe）
+            public string? WeGamePath { get; set; }     // WeGame 启动路径
+            public string? InternationalPath { get; set; } // 外服 RiotClientServices.exe 路径
         }
 
         #region 配置读写
@@ -59,7 +59,7 @@ namespace League.UIHelpers
             SaveConfig(config);
         }
 
-        public void SaveCustomPath(string officialPath, string weGamePath = null)
+        public void SaveCustomPath(string officialPath, string? weGamePath = null)
         {
             var config = LoadConfig();
 
@@ -88,7 +88,7 @@ namespace League.UIHelpers
             // 1. 若已有缓存路径，先在同一安装目录下尝试「升级」到更优先的启动器
             if (!string.IsNullOrEmpty(config.OfficialPath) && File.Exists(config.OfficialPath))
             {
-                string upgraded = TryUpgradeOfficialPath(config.OfficialPath);
+                var upgraded = TryUpgradeOfficialPath(config.OfficialPath);
                 if (!string.IsNullOrEmpty(upgraded) &&
                     !string.Equals(upgraded, config.OfficialPath, StringComparison.OrdinalIgnoreCase))
                 {
@@ -103,7 +103,7 @@ namespace League.UIHelpers
             }
 
             // 2. 无有效缓存 → 全盘/注册表搜索
-            string found = SearchOfficialPath();
+            var found = SearchOfficialPath();
             if (!string.IsNullOrEmpty(found))
             {
                 config.OfficialPath = found;
@@ -112,7 +112,7 @@ namespace League.UIHelpers
                 return found;
             }
 
-            return null;
+            return string.Empty;
         }
 
         public string GetWeGameLauncherPath()
@@ -126,7 +126,7 @@ namespace League.UIHelpers
                 return config.WeGamePath;
             }
 
-            string found = SearchWeGamePath();
+            var found = SearchWeGamePath();
             if (!string.IsNullOrEmpty(found))
             {
                 config.WeGamePath = found;
@@ -134,7 +134,7 @@ namespace League.UIHelpers
                 return found;
             }
 
-            return null;
+            return string.Empty;
         }
 
         public void StartOfficialClient() => StartProcess(GetOfficialLauncherPath());
@@ -156,7 +156,7 @@ namespace League.UIHelpers
             }
 
             // 2. 重新扫描
-            string found = SearchInternationalPath();
+            var found = SearchInternationalPath();
             if (!string.IsNullOrEmpty(found))
             {
                 config.InternationalPath = found;
@@ -165,7 +165,7 @@ namespace League.UIHelpers
                 return found;
             }
 
-            return null;
+            return string.Empty;
         }
 
         public void StartInternationalClient()
@@ -202,9 +202,9 @@ namespace League.UIHelpers
         /// <summary>
         /// 强制重新搜索官方路径并覆盖配置（可供设置页「重新检测」按钮调用）
         /// </summary>
-        public string ForceRefreshOfficialPath()
+        public string? ForceRefreshOfficialPath()
         {
-            string found = SearchOfficialPath();
+            var found = SearchOfficialPath();
             if (!string.IsNullOrEmpty(found))
             {
                 var config = LoadConfig();
@@ -220,18 +220,18 @@ namespace League.UIHelpers
 
         #region 路径升级（同安装根目录内）
 
-        private static string GetInstallRoot(string exePath)
+        private static string? GetInstallRoot(string exePath)
         {
             try
             {
-                string dir = Path.GetDirectoryName(exePath);
+                var dir = Path.GetDirectoryName(exePath);
                 if (string.IsNullOrEmpty(dir)) return null;
 
                 string parentName = Path.GetFileName(dir)?.ToLowerInvariant() ?? "";
                 if (parentName is "tcls" or "launcher" or "wegamelauncher")
                     return Path.GetDirectoryName(dir);
 
-                string grand = Path.GetDirectoryName(dir);
+                var grand = Path.GetDirectoryName(dir);
                 if (!string.IsNullOrEmpty(grand))
                 {
                     if (Directory.Exists(Path.Combine(grand, "Launcher")) ||
@@ -247,9 +247,9 @@ namespace League.UIHelpers
             }
         }
 
-        private string TryUpgradeOfficialPath(string currentPath)
+        private string? TryUpgradeOfficialPath(string currentPath)
         {
-            string root = GetInstallRoot(currentPath);
+            var root = GetInstallRoot(currentPath);
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
                 return IsValidLOLLauncher(currentPath) ? currentPath : null;
 
@@ -273,26 +273,26 @@ namespace League.UIHelpers
 
         #region 搜索逻辑
 
-        private string SearchOfficialPath()
+        private string? SearchOfficialPath()
         {
             // ★ 严格优先 Launcher（干净启动端）
-            string launcher = SearchFixedSubDirs(new[] { "Launcher" });
+            var launcher = SearchFixedSubDirs(new[] { "Launcher" });
             if (!string.IsNullOrEmpty(launcher))
                 return launcher;
 
-            string tcls = SearchFixedSubDirs(new[] { "TCLS" });
+            var tcls = SearchFixedSubDirs(new[] { "TCLS" });
             if (!string.IsNullOrEmpty(tcls))
                 return tcls;
 
             return GetFromRegistry();
         }
 
-        private string SearchWeGamePath()
+        private string? SearchWeGamePath()
         {
             return SearchFixedSubDirs(new[] { "WeGameLauncher" });
         }
 
-        private string SearchInternationalPath()
+        private string? SearchInternationalPath()
         {
             try
             {
@@ -322,7 +322,7 @@ namespace League.UIHelpers
             return null;
         }
 
-        private string SearchFixedSubDirs(string[] targetSubDirs)
+        private string? SearchFixedSubDirs(string[] targetSubDirs)
         {
             try
             {
@@ -330,7 +330,7 @@ namespace League.UIHelpers
                 {
                     try
                     {
-                        string result = SearchDirectory(drive, targetSubDirs, maxDepth: 5);
+                        var result = SearchDirectory(drive, targetSubDirs, maxDepth: 5);
                         if (!string.IsNullOrEmpty(result))
                             return result;
                     }
@@ -342,7 +342,7 @@ namespace League.UIHelpers
             return null;
         }
 
-        private string SearchDirectory(string currentDir, string[] targetSubDirs, int maxDepth, int currentDepth = 0)
+        private string? SearchDirectory(string currentDir, string[] targetSubDirs, int maxDepth, int currentDepth = 0)
         {
             if (currentDepth > maxDepth)
                 return null;
@@ -366,7 +366,7 @@ namespace League.UIHelpers
                     string subPath = Path.Combine(currentDir, subDirName);
                     if (Directory.Exists(subPath))
                     {
-                        string exe = FindExeInSubDir(subPath, subDirName);
+                        var exe = FindExeInSubDir(subPath, subDirName);
                         if (!string.IsNullOrEmpty(exe) && IsValidLOLLauncher(exe))
                             return exe;
                     }
@@ -381,7 +381,7 @@ namespace League.UIHelpers
 
                 foreach (var dir in Directory.EnumerateDirectories(currentDir, "*", options))
                 {
-                    string found = SearchDirectory(dir, targetSubDirs, maxDepth, currentDepth + 1);
+                    var found = SearchDirectory(dir, targetSubDirs, maxDepth, currentDepth + 1);
                     if (!string.IsNullOrEmpty(found))
                         return found;
                 }
@@ -393,7 +393,7 @@ namespace League.UIHelpers
             return null;
         }
 
-        private string FindExeInSubDir(string subDir, string subDirName)
+        private string? FindExeInSubDir(string subDir, string subDirName)
         {
             if (subDirName.Equals("WeGameLauncher", StringComparison.OrdinalIgnoreCase))
             {
@@ -428,7 +428,7 @@ namespace League.UIHelpers
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
                 return false;
 
-            string dir = Path.GetDirectoryName(exePath);
+            var dir = Path.GetDirectoryName(exePath);
             if (string.IsNullOrEmpty(dir))
                 return false;
 
@@ -490,7 +490,7 @@ namespace League.UIHelpers
             if (!Path.GetFileName(exePath).Equals("RiotClientServices.exe", StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            string dir = Path.GetDirectoryName(exePath);
+            var dir = Path.GetDirectoryName(exePath);
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
                 return false;
 
@@ -512,7 +512,7 @@ namespace League.UIHelpers
 
         #region 注册表兜底
 
-        private string GetFromRegistry()
+        private string? GetFromRegistry()
         {
             string[] keys =
             {

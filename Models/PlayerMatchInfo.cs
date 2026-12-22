@@ -2,7 +2,8 @@
 {
     public class PlayerMatchInfo
     {
-        public PlayerInfo Player { get; set; }
+        public PlayerInfo Player { get; set; } = new();
+        internal List<Insights.Game> Samples { get; set; } = [];
         public List<ListViewItem> MatchItems { get; set; } = new List<ListViewItem>();  
         public ImageList HeroIcons { get; set; } = new ImageList { ImageSize = new Size(20, 20) };
 
@@ -15,7 +16,7 @@
         // 读取 MatchKeys 作为 Matches
         public IEnumerable<string> Matches => MatchKeys;
 
-        public string PartyId { get; set; } // 加上这个字段用于判断组队身份
+        public string? PartyId { get; set; } // 加上这个字段用于判断组队身份
 
         public List<bool> WinHistory { get; set; } = new(); // 新增: 每场 true=胜利, false=失败
 

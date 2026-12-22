@@ -23,6 +23,34 @@ namespace League.Clients
     /// </summary>
     public class ReplayService
     {
+        // Riot's opt-in Replay API is a separate loopback service. In particular,
+        // do not reuse the LCU client's Authorization header or follow redirects.
+        private static readonly HttpClient Playback = new(new HttpClientHandler
+        {
+            UseProxy = false,
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (request, _, _, _) =>
+                request.RequestUri is { Host: "127.0.0.1", Port: 2999, Scheme: "https" }
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 64 * 1024
+        };
+
+        internal static async Task<bool> SeekAsync(int seconds, CancellationToken token)
+        {
+            if (seconds is < 0 or > 21600) return false;
+            const string url = "https://127.0.0.1:2999/replay/playback";
+            using var state = await Playback.GetAsync(url, token);
+            if (!state.IsSuccessStatusCode) return false;
+            var status = JObject.Parse(await state.Content.ReadAsStringAsync(token));
+            if (status["time"]?.Type is not (JTokenType.Float or JTokenType.Integer) ||
+                status.Value<double?>("length") < seconds) return false;
+            using var body = new StringContent(new JObject { ["time"] = seconds }.ToString(), Encoding.UTF8, "application/json");
+            using var response = await Playback.PostAsync(url, body, token);
+            return response.IsSuccessStatusCode;
+        }
+
         private readonly LcuClient _client;
         private const int DownloadTimeoutMs = 90000;
         private const int CheckIntervalMs = 2000;
@@ -58,9 +86,9 @@ namespace League.Clients
 
                 // 发送下载请求
                 var jsonObj = new JObject { ["contextData"] = contextData };
-                var postContent = new StringContent(jsonObj.ToString(), Encoding.UTF8, "application/json");
+                using var postContent = new StringContent(jsonObj.ToString(), Encoding.UTF8, "application/json");
 
-                var response = await _client.PostAsync($"/lol-replays/v1/rofls/{gameId}/download", postContent);
+                using var response = await _client.PostAsync($"/lol-replays/v1/rofls/{gameId}/download", postContent);
                 Debug.WriteLine($"[回放] 下载请求响应: {response.StatusCode}");
 
                 if (!response.IsSuccessStatusCode &&
@@ -91,9 +119,9 @@ namespace League.Clients
                 Debug.WriteLine($"[回放] 尝试播放回放，GameId: {gameId}");
 
                 var jsonObj = new JObject { ["contextData"] = contextData };
-                var postContent = new StringContent(jsonObj.ToString(), Encoding.UTF8, "application/json");
+                using var postContent = new StringContent(jsonObj.ToString(), Encoding.UTF8, "application/json");
 
-                var response = await _client.PostAsync($"/lol-replays/v1/rofls/{gameId}/watch", postContent);
+                using var response = await _client.PostAsync($"/lol-replays/v1/rofls/{gameId}/watch", postContent);
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -119,7 +147,7 @@ namespace League.Clients
         {
             try
             {
-                var response = await _client.GetAsync($"/lol-replays/v1/metadata/{gameId}");
+                using var response = await _client.GetAsync($"/lol-replays/v1/metadata/{gameId}");
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -156,7 +184,7 @@ namespace League.Clients
 
                 try
                 {
-                    var response = await _client.GetAsync($"/lol-replays/v1/metadata/{gameId}");
+                    using var response = await _client.GetAsync($"/lol-replays/v1/metadata/{gameId}");
 
                     if (response.IsSuccessStatusCode)
                     {

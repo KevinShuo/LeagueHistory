@@ -2,7 +2,9 @@
 {
     public class BorderPanel : Panel
     {
+        [System.ComponentModel.DefaultValue(typeof(Color), "Black")]
         public Color BorderColor { get; set; } = Color.Black;
+        [System.ComponentModel.DefaultValue(2)]
         public int BorderWidth { get; set; } = 2;
 
         public BorderPanel()

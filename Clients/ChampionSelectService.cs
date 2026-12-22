@@ -88,6 +88,7 @@ namespace League.Clients
                     }
                 }
 
+                if (actions == null) return false;
                 // 找自己未完成的 pick（兼容 actorCellId 为 int/long）
                 var myPickAction = actions
                     .SelectMany(g => g as JArray ?? new JArray())

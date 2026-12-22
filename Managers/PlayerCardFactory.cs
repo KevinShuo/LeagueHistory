@@ -13,10 +13,6 @@ namespace League.Managers
 
             string championName = Globals.resLoading.GetChampionById(championId)?.Name ?? "Unknown";
 
-            // 【关键修复】提前加载头像（隐藏玩家也需要）
-            Image avatar = Task.Run(async () =>
-                await Globals.resLoading.GetChampionIconAsync(championId)).Result;
-
             var playerInfo = new PlayerInfo
             {
                 SummonerId = summonerId,
@@ -27,7 +23,6 @@ namespace League.Managers
                 SoloRank = summonerId == 0 ? "隐藏" : "加载中...",
                 FlexRank = summonerId == 0 ? "隐藏" : "加载中...",
                 IsPublic = summonerId == 0 ? "隐藏" : "[查询中]",
-                Avatar = avatar,                    
                 NameColor = summonerId == 0 ? Color.Gray : Color.White
             };
 
@@ -42,8 +37,6 @@ namespace League.Managers
         public PlayerMatchInfo CreateHiddenPlayerInfo(long summonerId, int championId)
         {
             string championName = Globals.resLoading.GetChampionById(championId)?.Name ?? "未知英雄";
-            Image championIcon = Task.Run(() => Globals.resLoading.GetChampionIconAsync(championId)).Result
-                                 ?? LoadErrorImage();
 
             return new PlayerMatchInfo
             {
@@ -52,7 +45,6 @@ namespace League.Managers
                     SummonerId = summonerId,
                     ChampionId = championId,
                     ChampionName = championName,
-                    Avatar = championIcon,
                     GameName = "隐藏玩家",
                     FullName = "隐藏玩家",
                     SoloRank = "隐藏",
@@ -68,8 +60,6 @@ namespace League.Managers
         public PlayerMatchInfo CreateFailedPlayerInfo(long summonerId, int championId, string puuid = "")
         {
             string championName = Globals.resLoading.GetChampionById(championId)?.Name ?? "Unknown";
-            Image championIcon = Task.Run(() => Globals.resLoading.GetChampionIconAsync(championId)).Result
-                                 ?? LoadErrorImage();
 
             if (summonerId == 0)
                 return CreateHiddenPlayerInfo(0, championId);
@@ -87,7 +77,6 @@ namespace League.Managers
                     IsPublic = "[失败]",
                     SoloRank = "失败",
                     FlexRank = "失败",
-                    Avatar = championIcon,
                     NameColor = Color.DarkRed
                 },
                 MatchItems = new List<ListViewItem>(),
@@ -95,16 +84,5 @@ namespace League.Managers
             };
         }
 
-        private Image LoadErrorImage()
-        {
-            try
-            {
-                return Image.FromFile(AppDomain.CurrentDomain.BaseDirectory + "Assets\\Defaults\\Profile.png");
-            }
-            catch
-            {
-                return null;
-            }
-        }
     }
 }

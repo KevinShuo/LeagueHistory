@@ -57,6 +57,15 @@ namespace League.Services
             _cleanupService.Cleanup();
         }
 
+        internal void ResetAccount()
+        {
+            _wasInGameBeforeDisconnect = false;
+            _lastHandledPhase = null;
+            _autoPickService.Stop();
+            _cardDisplayService.ClearSnapshots();
+            _cardManager.ClearAllCaches();
+        }
+
         private void HandleLcuDisconnected()
         {
             if (!_uiManager.LcuReady)
@@ -103,6 +112,7 @@ namespace League.Services
                 return;
             }
             _lastHandledPhase = phase;
+            _form.InsightPhase(phase);
 
             try
             {
@@ -121,7 +131,6 @@ namespace League.Services
                         break;
 
                     case "ChampSelect":
-                        _cardManager.ResetHiddenSessionLogFlags();
 
                         // 选人中
                         _form._statusBar?.SetChampSelect(GetRegionDisplayName());
@@ -217,7 +226,8 @@ namespace League.Services
         {
             _uiManager.IsGame = true;
             await _cardDisplayService.EnterChampSelectAsync();
-            _autoPickService.StartChampSelectMonitoring(_cardDisplayService);
+            // The phase watcher must continue while the selection loop runs.
+            _ = _autoPickService.StartChampSelectMonitoring(_cardDisplayService);
         }
 
         private async Task HandleGameInProgress(string? previousPhase)

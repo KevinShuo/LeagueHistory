@@ -1,5 +1,6 @@
 ﻿using League.Models;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace League.Infrastructure
 {
@@ -20,6 +21,7 @@ namespace League.Infrastructure
         {
             string json = await _client.GetStringAsync("/lol-game-data/assets/v1/champion-summary.json");
             var list = JsonConvert.DeserializeObject<List<dynamic>>(json);
+            if (list == null) return;
 
             Champions.Clear();
             foreach (var c in list)
@@ -29,7 +31,8 @@ namespace League.Infrastructure
                     Id = c.id,
                     Alias = c.alias,
                     Name = c.name,
-                    Description = c.description
+                    Description = c.description,
+                    Roles = (c.roles as JArray)?.ToObject<string[]>() ?? []
                 });
             }
         }

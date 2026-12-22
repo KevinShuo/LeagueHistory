@@ -19,7 +19,7 @@ namespace League
         private bool _isDataLoaded = false;
 
         // UI 相关
-        private ImageList _championImageList;
+        private readonly ImageList _championImageList = new() { ColorDepth = ColorDepth.Depth32Bit };
 
         // 搜索专用：保存当前选中的位置下所有英雄（用于实时过滤）
         private List<PrimaryChampion> _currentPositionChampions = new List<PrimaryChampion>();
@@ -27,7 +27,9 @@ namespace League
         // 搜索专用：所有英雄（全局，用于全局搜索）
         private List<PrimaryChampion> _allChampions = new List<PrimaryChampion>();
 
-        private LeagueConfig _preConfig;
+
+        private readonly PickerTheme _theme;
+        private Button? _selectedRole;
 
         public Preliminary(LeagueConfig config)
         {
@@ -36,11 +38,13 @@ namespace League
             _config = config ?? throw new ArgumentNullException(nameof(config));  // 使用传入的实例
 
             // 1. 初始化控件与状态
-            InitializeComponents();
+            SetButtonsEnabled(false);
             InitializeContextMenus();
 
             // 2. 绑定事件
             BindButtonEvents();
+            _theme = new PickerTheme(_config);
+            ArrangePicker();
 
             // 3. 获取英雄管理器单例并订阅事件（防止重复订阅）
             _championManager = Globals.resLoading.ChampionManager;
@@ -65,7 +69,7 @@ namespace League
         }
 
         #region 预选列表拖拽排序
-        private void RightListView_ItemDrag(object sender, ItemDragEventArgs e)
+        private void RightListView_ItemDrag(object? sender, ItemDragEventArgs e)
         {
             // 只允许左键拖拽，且有选中项时才开始拖拽
             if (e.Button == MouseButtons.Left && rightListView.SelectedItems.Count > 0)
@@ -74,15 +78,15 @@ namespace League
             }
         }
 
-        private void RightListView_DragEnter(object sender, DragEventArgs e)
+        private void RightListView_DragEnter(object? sender, DragEventArgs e)
         {
             e.Effect = DragDropEffects.Move;
         }
 
-        private void RightListView_DragOver(object sender, DragEventArgs e)
+        private void RightListView_DragOver(object? sender, DragEventArgs e)
         {
             Point cp = rightListView.PointToClient(new Point(e.X, e.Y));
-            ListViewItem hoverItem = rightListView.GetItemAt(cp.X, cp.Y);
+            ListViewItem? hoverItem = rightListView.GetItemAt(cp.X, cp.Y);
 
             if (hoverItem != null)
             {
@@ -101,7 +105,7 @@ namespace League
             }
         }
 
-        private void RightListView_DragDrop(object sender, DragEventArgs e)
+        private void RightListView_DragDrop(object? sender, DragEventArgs e)
         {
             if (rightListView.SelectedItems.Count == 0) return;
 
@@ -158,7 +162,7 @@ namespace League
             rightListView.InsertionMark.Index = -1;
         }
 
-        private void RightListView_DragLeave(object sender, EventArgs e)
+        private void RightListView_DragLeave(object? sender, EventArgs e)
         {
             rightListView.InsertionMark.Index = -1;
         }
@@ -178,7 +182,7 @@ namespace League
 
         #region 事件订阅与清理
 
-        private void Preliminary_FormClosing(object sender, FormClosingEventArgs e)
+        private void Preliminary_FormClosing(object? sender, FormClosingEventArgs e)
         {
             if (_championManager != null)
             {
@@ -259,12 +263,12 @@ namespace League
                     ChampionName = champion.Name,
                     Position = champion.GetPositions().FirstOrDefault().ToString(),
                     AddedTime = DateTime.Now,
-                    Priority = rightListView.Items.Count + 1 + addedCount
+                    Priority = rightListView.Items.Count + 1
                 };
 
                 var newItem = new ListViewItem(preHero.Priority.ToString());
                 newItem.SubItems.Add(champion.Name);           // 英雄名称
-                newItem.SubItems.Add(champion.Title);          // 称号
+                newItem.SubItems.Add(preHero.Priority.ToString());
                 newItem.SubItems.Add(champion.Alias);          // 英文名
                 newItem.SubItems.Add(GetPositionDisplayName(champion.GetPositions())); // 位置
 
@@ -323,7 +327,7 @@ namespace League
             }
         }
 
-        private void BtnClear_Click(object sender, EventArgs e) => ClearAllPreSelected();
+        private void BtnClear_Click(object? sender, EventArgs e) => ClearAllPreSelected();
 
         private void UpdatePreSelectedPriorities()
         {
@@ -352,31 +356,57 @@ namespace League
 
         private void HighlightActiveButton(Button activeButton)
         {
-            var buttons = new[] { btnTop, btnMid, btnJungle, btnADC, btnSupport };
-            foreach (var btn in buttons)
+            _selectedRole = activeButton;
+            _theme.Buttons([btnTop, btnMid, btnJungle, btnADC, btnSupport], activeButton);
+        }
+
+        private void ArrangePicker()
+        {
+            int D(int n) => LogicalToDeviceUnits(n);
+            SuspendLayout();
+            var header = _theme.Header(this, "英雄预选", txtSearch, [btnTop,btnMid,btnJungle,btnADC,btnSupport]);
+            var title = new Label { Text = "英雄列表", AutoSize = true, ForeColor = _theme.Gold };
+            var priority = new Label { Text = "预选顺序", AutoSize = true, ForeColor = _theme.Gold };
+            var help = new Label { AutoSize = true, ForeColor = _theme.Secondary, Text = "双击英雄加入预选。拖动调整顺序，右键移除。关闭窗口自动保存。" };
+            var add = new Button { Text = "加入预选" };
+            var remove = new Button { Text = "移除" };
+            _theme.Buttons([add, remove, btnClear], null);
+            add.Click += (_, _) => AddToPreSelected();
+            leftListView.ItemActivate += (_, _) => AddToPreSelected();
+            remove.Click += (_, _) => RemoveFromPreSelected();
+            Controls.AddRange([title,priority,help,add,remove]);
+            columnHeader2.Text = columnHeader4.Text = "英雄";
+            columnHeader5.Text = "称号";
+            columnHeader7.Text = "优先级";
+            columnHeader6.Text = columnHeader8.Text = "英文名";
+            _championImageList.ImageSize = new Size(D(1),D(33));
+            Disposed += (_, _) => _championImageList.Dispose();
+            _theme.List(leftListView, _championImageList);
+            _theme.List(rightListView, _championImageList);
+            rightListView.InsertionMark.Color = _theme.Gold;
+            void Arrange()
             {
-                btn.BackColor = SystemColors.Control;
-                btn.ForeColor = SystemColors.ControlText;
-                btn.Font = new Font(btn.Font, FontStyle.Regular);
+                int margin = D(18);
+                int w = (ClientSize.Width - 3*margin)/2;
+                int y = header.Height+D(52);
+                int h = Math.Max(1,ClientSize.Height-y-D(42));
+                panel1.SetBounds(margin,y,w,h);
+                panel2.SetBounds(margin*2+w,y,w,h);
+                title.Location = new Point(panel1.Left,y-D(35));
+                priority.Location = new Point(panel2.Left,y-D(35));
+                help.Location = new Point(margin,panel1.Bottom+D(10));
+                btnClear.SetBounds(panel2.Right-D(66), y-D(42),D(66),D(30));
+                remove.SetBounds(btnClear.Left-D(72),btnClear.Top,D(66),btnClear.Height);
+                add.SetBounds(panel1.Right-D(93),btnClear.Top,D(93),btnClear.Height);
             }
-            activeButton.BackColor = Color.FromArgb(0, 120, 215);
-            activeButton.ForeColor = Color.White;
-            activeButton.Font = new Font(activeButton.Font, FontStyle.Bold);
+            ClientSizeChanged += (_, _) => Arrange();
+            ResumeLayout(true);
+            Arrange();
         }
 
         #endregion
 
         #region 英雄数据加载与初始化
-
-        private void InitializeComponents()
-        {
-            _championImageList = new ImageList
-            {
-                ImageSize = new Size(32, 32),
-                ColorDepth = ColorDepth.Depth32Bit
-            };
-            SetButtonsEnabled(false);
-        }
 
         private void SetButtonsEnabled(bool enabled)
         {
@@ -405,7 +435,7 @@ namespace League
         }
 
         
-        private void OnChampionsLoaded(object sender, EventArgs e)
+        private void OnChampionsLoaded(object? sender, EventArgs e)
         {
             if (this.InvokeRequired)
             {
@@ -429,7 +459,7 @@ namespace League
             RestorePreSelectedFromConfig(); // 恢复预选列表
         }
 
-        private void OnChampionsLoadError(object sender, string errorMessage)
+        private void OnChampionsLoadError(object? sender, string errorMessage)
         {
             if (this.InvokeRequired)
             {
@@ -483,7 +513,7 @@ namespace League
             leftListView.Items.Add(item);
         }
 
-        private void TxtSearch_TextChanged(object sender, EventArgs e)
+        private void TxtSearch_TextChanged(object? sender, EventArgs e)
         {
             ApplySearchFilter();
         }
@@ -528,11 +558,11 @@ namespace League
         // 辅助方法：获取当前选中位置（可选，用于标题显示）
         private ChampionPosition GetCurrentPosition()
         {
-            if (btnTop.BackColor == Color.FromArgb(0, 120, 215)) return ChampionPosition.Top;
-            if (btnMid.BackColor == Color.FromArgb(0, 120, 215)) return ChampionPosition.Mid;
-            if (btnJungle.BackColor == Color.FromArgb(0, 120, 215)) return ChampionPosition.Jungle;
-            if (btnADC.BackColor == Color.FromArgb(0, 120, 215)) return ChampionPosition.ADC;
-            if (btnSupport.BackColor == Color.FromArgb(0, 120, 215)) return ChampionPosition.Support;
+            if (_selectedRole == btnTop) return ChampionPosition.Top;
+            if (_selectedRole == btnMid) return ChampionPosition.Mid;
+            if (_selectedRole == btnJungle) return ChampionPosition.Jungle;
+            if (_selectedRole == btnADC) return ChampionPosition.ADC;
+            if (_selectedRole == btnSupport) return ChampionPosition.Support;
             return ChampionPosition.Top;
         }
 
