@@ -7,7 +7,8 @@ internal sealed record Conversation(Guid Id,DateTime Updated,Exchange[] Turns)
 {
     [JsonIgnore] public bool Valid=>Id!=Guid.Empty && Turns is { Length:>0 and <=30 } &&
         Turns.All(x=>x is {Question.Length:>0 and <=180,Answer.Length:<=4000,Query.Count:>=1 and <=200,
-            Query.Days:>=-3 and <=200,Query.Role.Length:<=100} && Enum.IsDefined(x.Query.Topic));
+            Query.Days:>=-5 and <=200,Query.Limit:>=0 and <=200,Query.MinSamples:>=0 and <=200,
+            Query.Role.Length:<=100} && Enum.IsDefined(x.Query.Topic));
     public override string ToString()=>$"{Updated:MM-dd HH:mm}  ·  {Turns.Length} 轮    {Turns[0].Question}";
 }
 
@@ -54,11 +55,66 @@ internal sealed record ToolAnswer(string Text,long[] Ids);
 
 internal static class AnalysisTools
 {
+    internal static bool NeedsTimeline(string input) => input == "phases" ||
+        new[]{"死亡","阵亡","死在"}.Any(input.Contains) &&
+        new[]{"阶段","时间","几分钟","时段","前期","中期","后期"}.Any(input.Contains);
+
+    internal static ToolAnswer DeathPhases(Archive db,Profile profile,Game[] games)
+    {
+        var sample = games.DistinctBy(g=>g.Id).Order(ArchiveDelta.GameOrder).Take(50).ToArray();
+        var timelines = db.ReadTimelines(profile,sample);
+        var deaths = timelines.SelectMany(pair => pair.Value.Events
+            .Where(e=>e.Kind==MomentKind.死亡 && e.Time<=pair.Value.Duration)
+            .Select(e=>(Id:pair.Key,e.Time))).Distinct().ToArray();
+        string coverage=$"最近 {sample.Length} 场中有 {timelines.Count} 场本地时间线。";
+        if (deaths.Length==0) return new(coverage+"没有可定位的死亡事件，请先在复盘中读取时间线。",[]);
+        var phases=deaths.GroupBy(d=>d.Time switch { <900=>0,<1800=>1,_=>2 })
+            .OrderByDescending(g=>g.Count()).ThenBy(g=>g.Key).ToArray();
+        string[] labels=["15 分钟前","15 至 30 分钟前","30 分钟起"];
+        int peak=phases[0].Count();
+        var ids=phases.TakeWhile(p=>p.Count()==peak).SelectMany(p=>p).Select(d=>d.Id).ToHashSet();
+        return new(coverage+"仅统计有记录的事件，各阶段时长不同，不能当作死亡率。\n"+
+            string.Join("    ",phases.Select(p=>$"{labels[p.Key]}  {p.Count()} 次"))+
+            "\n关联对局取次数最多的阶段，含并列。",sample.Where(g=>ids.Contains(g.Id)).Select(g=>g.Id).ToArray());
+    }
+
+    internal static ToolAnswer TrainingResults(Goals goals,Game[] games,DateTime now)
+    {
+        var results = goals.Active.Concat(goals.History).Distinct().OrderByDescending(p=>p.Started)
+            .Select(p=>(Plan:p,Rows:p.SamplesIn(games,now).ToArray())).Where(x=>x.Rows.Length>0).Take(8).ToArray();
+        if (results.Length==0) return new("当前范围内没有和训练计划匹配的样本。可先采纳计划，再完成同模式、同分路对局。",[]);
+        var lines = results.Select(x =>
+        {
+            var p=x.Plan;
+            double mean=x.Rows.Average(s=>s.Value);
+            string status=x.Rows.Length<3 ? "未满 3 场" : p.Meets(mean) ? "达标" : "未达标";
+            string baseline=p.Samples>0 ? $"基线 {p.Format(p.Baseline)} → " : "";
+            string hero=p.HeroId==0 ? "全部英雄" : x.Rows[0].Game.Hero;
+            return $"{p.Started:MM-dd} · {x.Rows[0].Game.Mode} · {p.Role} · {hero} · {p.Objective}    {baseline}{p.Format(mean)}（{x.Rows.Length} 场）{status}";
+        });
+        return new("仅核对当前筛选范围内、采纳后且在计划周期内的样本，最多列出最近 8 项。\n"+
+            string.Join("\n",lines),results.SelectMany(x=>x.Rows).Select(s=>s.Game.Id).Distinct().ToArray());
+    }
+
     internal static ToolAnswer Answer(Archive db,Profile profile,InsightReport report,string input)
     {
         bool Has(params string[] terms)=>terms.Any(input.Contains);
         var games=report.Games.Where(g=>Game.Known(g.OwnerId) && profile.Key.EndsWith("/"+g.OwnerId,StringComparison.Ordinal)).ToArray();
         if(games.Length==0) return new("当前条件下暂无可核对的对局。",[]);
+        if (input=="training" || Has("训练","计划","目标") && Has("效果","达标","进步","改善","完成","总结","有用"))
+            return TrainingResults(db.Training(profile.Key),games,DateTime.Now);
+        if (NeedsTimeline(input)) return DeathPhases(db,profile,games);
+        if (Has("短板","最大的问题","弱项","掉分","最差"))
+        {
+            var weak=report.Groups.SelectMany(g=>g.Metrics.Where(m=>m.Change<0).Select(m=>(Group:g,Metric:m)))
+                .OrderBy(x=>x.Metric.Change).FirstOrDefault();
+            if (weak.Group==null) return new("暂无可确认的回落。需要同模式同分路两期各 3 场有效样本，且上期均值大于零。",[]);
+            var rows=games.Where(g=>g.Queue==weak.Group.Queue && g.Role==weak.Group.Role && Coach.Read(weak.Metric.Stat,g)!=null);
+            return new($"相对上期回落最多    {weak.Group}\n{weak.Metric.Describe()}\n{weak.Metric.Practice}\n只比较个人历史，无法据此认定输因。",
+                rows.Select(g=>g.Id).ToArray());
+        }
+        if (Has("复盘","回看") && games.All(g=>g.Win))
+            return new($"本期 {games.Length} 场均为胜局。可核对优势转化和资源事件。",games.Select(g=>g.Id).ToArray());
         if(Has("死亡","阵亡","死因","怎么死"))
         {
             var marks=db.Annotations(profile,games).SelectMany(j=>j.Marks.Where(m=>m.Cause.HasValue)

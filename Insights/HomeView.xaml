@@ -98,7 +98,14 @@
    </ItemsControl>
    <Grid x:Name="Recent">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="1.55*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="MatchColumn" Width="61*"/><ColumnDefinition Width="14"/><ColumnDefinition x:Name="GoalColumn" Width="39*"/></Grid.ColumnDefinitions>
+    <GridSplitter x:Name="Divider" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent"
+      ResizeBehavior="PreviousAndNext" ResizeDirection="Columns" DragCompleted="FinishResize" MouseDoubleClick="ResetWidth"
+      PreviewKeyDown="ResizeKey" ToolTip="拖动调整分栏，双击还原。也可以使用左右方向键。" AutomationProperties.Name="调整对局与训练的分栏宽度">
+     <GridSplitter.Template><ControlTemplate TargetType="GridSplitter">
+      <Grid Background="Transparent"><Border VerticalAlignment="Center" Height="42" Width="3" CornerRadius="2" Background="{DynamicResource Muted}"/></Grid>
+     </ControlTemplate></GridSplitter.Template>
+    </GridSplitter>
     <DockPanel Grid.ColumnSpan="3" Margin="0,0,0,12">
      <Button DockPanel.Dock="Right" Click="Navigate" Tag="ability" Content="能力分析  ›" Padding="10,5"/>
      <Button DockPanel.Dock="Right" Click="Navigate" Tag="coach" Content="训练日历" Padding="10,5" Margin="0,0,8,0"/>
@@ -113,7 +120,7 @@
       <TextBlock Text="{Binding Empty}" Style="{StaticResource HintTextStyle}" TextWrapping="Wrap"/>
       <ItemsControl ItemsSource="{Binding Games}">
        <ItemsControl.ItemTemplate><DataTemplate>
-        <Button Padding="0,4" HorizontalContentAlignment="Stretch" Background="Transparent" BorderBrush="Transparent" Click="OpenGame">
+        <Button Padding="0,4" HorizontalContentAlignment="Stretch" Background="Transparent" BorderBrush="Transparent" Click="OpenGame" ToolTip="{Binding Explanation}">
          <Grid Height="40">
           <Grid.ColumnDefinitions><ColumnDefinition Width="4"/><ColumnDefinition Width="48"/><ColumnDefinition Width="1.25*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
           <Border Background="{Binding Color}" CornerRadius="2" Margin="0,4,1,4"/>
@@ -172,6 +179,7 @@
        <ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Margin="0,3,18,3"/></DataTemplate></ItemsControl.ItemTemplate>
       </ItemsControl>
       <TextBlock Text="段位与胜点  ·  按日取最后一次记录" Foreground="{DynamicResource Gold}"/>
+      <TextBlock x:Name="RankHint" Text="悬停查看当日战绩，点击段位点打开对应队列的复盘。" Style="{StaticResource HintTextStyle}" TextWrapping="Wrap"/>
       <TextBlock Text="{Binding Peak}" Margin="0,7"/>
       <Canvas x:Name="Curve" Height="100" ClipToBounds="True" SizeChanged="DrawCurve"/>
       <TextBlock Text="{Binding Changes}" LineHeight="24" TextWrapping="Wrap"/>

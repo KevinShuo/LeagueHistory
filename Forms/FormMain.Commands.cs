@@ -91,6 +91,7 @@ public partial class FormMain
             new("能力分析  ·  弱项、曲线、训练日报和周报",()=>OpenLab("ability")),
             new("英雄生涯  ·  出装、克制与成长",()=>OpenLab("hero")),
             new("私人教练  ·  训练日历与目标",()=>OpenLab("coach")),
+            new("教练记忆  ·  基线与阶段对照",()=>{Route("assistant");_assistant?.ShowMemories();}),
             new("社交分析  ·  关系图与重遇提醒",()=>OpenLab("social")),
             new("复盘任务  ·  笔记与收藏",()=>OpenLab("tasks")),
             new("离线选人模拟器  ·  阵容与禁用",ShowDraftSimulator),
@@ -152,6 +153,9 @@ public partial class FormMain
     }
 
     private void ReleaseNotes() => Notice.Show(this,
+        "7.0  个人分析与训练 · Windows x64 候选版\n6.9  首页分栏、浏览位置与窗口停靠\n"+
+        "6.7–6.8  英雄研究与组队分析\n6.6  教练记忆与多局追问\n6.4–6.5  关键事件与能力变化\n"+
+        "6.2–6.3  选人推演和实战威胁\n6.1  增量归档与页面复用\n"+
         "6.0  安装、便携偏好与迁移校验\n5.9  首页指标、窗口管理与主题\n5.8  自动训练建议与日报周报\n"+
         "5.7  战绩助手对话记录与预算\n5.6  八项能力分析\n5.5  地图复盘与同英雄对照\n"+
         "5.4  对位雷达与副屏\n5.3  英雄池与历史回测\n5.1–5.2  分段加载与内存趋势\n"+

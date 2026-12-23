@@ -70,8 +70,7 @@ public partial class FormMain
         var scale=SelectOption("阅读尺寸",["保留当前","紧凑 90%","常规 100%","大屏 115%"],0);
         var cards=new CheckedListBox { Dock=DockStyle.Bottom,Height=Px(106),IntegralHeight=false,CheckOnClick=true,
             MultiColumn=true,ColumnWidth=Px(150),BackColor=Paper,ForeColor=Ink,BorderStyle=BorderStyle.None };
-        var names=(_appConfig.HomeCards??[]).Where(HomeModel.Cards.Contains).Distinct().Take(4).ToArray();
-        if(names.Length==0)names=HomeModel.Cards[..4];
+        var names=HomeModel.SelectedCards(_appConfig.HomeCards);
         foreach(string name in HomeModel.Cards)cards.Items.Add(name,names.Contains(name));
         var label=new Label {Text="首页指标    ·    选择 1 至 4 项",Dock=DockStyle.Bottom,Height=Px(32)};
         form.Controls.Add(cards);form.Controls.Add(label);

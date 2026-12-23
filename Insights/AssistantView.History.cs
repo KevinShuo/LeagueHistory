@@ -23,11 +23,31 @@ internal sealed partial class AssistantView
         SourceGames.Content=$"查看关联的 {references.Length} 场";
     }
 
-    private void RunTool(string input,InsightReport source)
+    private int toolVersion;
+    private async Task<bool> RunTool(string input,InsightReport source,bool remember=false)
     {
-        if(profile==null)return;
-        try { SetTool(AnalysisTools.Answer(db,profile,source,input)); }
-        catch(Exception ex) { Infrastructure.AppEvents.Failed("assistant.tool",ex);ToolText.Text="无法读取原始依据，保留本地汇总。"; }
+        if(profile is not {} account)return false;
+        int version=++toolVersion;
+        try
+        {
+            ToolAnswer answer;
+            if (AnalysisTools.NeedsTimeline(input))
+            {
+                ToolText.Text="正在读取本地时间线…";
+                answer=await Task.Run(()=>AnalysisTools.Answer(db,account,source,input));
+            }
+            else answer=AnalysisTools.Answer(db,account,source,input);
+            if (version!=toolVersion || profile!=account) return false;
+            SetTool(answer);
+        }
+        catch(Exception ex)
+        {
+            Infrastructure.AppEvents.Failed("assistant.tool",ex);
+            if (version!=toolVersion || profile!=account) return false;
+            ToolText.Text="无法读取原始依据，保留本地汇总。";
+        }
+        if(remember) Remember(input,Detail.Text+"\n"+ToolText.Text);
+        return true;
     }
 
     private void ShowEvidence(object sender,W.RoutedEventArgs e)=>InspectRows("关联对局",references);
@@ -80,7 +100,7 @@ internal sealed partial class AssistantView
                 var last=saved.Turns.Last();
                 Question.Text=last.Question;
                 Search(last.Query);
-                RunTool(last.Question,report);
+                _ = RunTool(last.Question,report);
                 Question.SelectAll();
                 dialog.Close();
             };

@@ -6,8 +6,9 @@ internal sealed class DraftReportWindow : Form
 {
     private readonly Label heading, scope, pairing, replay, calibration;
     private readonly DraftRadar radar;
-    private readonly TextBox evidence;
-    private readonly MetricGrid pool, matrix, partners, trials;
+    private readonly TextBox evidence, preview;
+    private readonly MetricGrid pool, matrix, partners, trials, scenarios;
+    private readonly Label projection;
     private DraftPlan? plan;
     private int U(int n) => LogicalToDeviceUnits(n);
 
@@ -90,7 +91,7 @@ internal sealed class DraftReportWindow : Form
         Page("克制与搭档",matrix,matrixHint,pairing,partners);
 
         replay = Line(38,ThemeDrawing.Gold);
-        calibration = Line(65,ForeColor);
+        calibration = Line(76,ForeColor);
         trials = Grid("逐场回测",("开局",124),("此前场数",82),("稳健首选",125),("自适应首选",128),("实选",110),
             ("实选位置",98),("结果",66),("场次 / 表现权重",139));
         var explanation = Line(90,Studio.Muted(true),
@@ -100,6 +101,19 @@ internal sealed class DraftReportWindow : Form
             "仅“个人自适应”策略应用这些权重。表中结果属于实选英雄，未选择的英雄无法得知胜负。");
         explanation.Dock = DockStyle.Bottom;
         Page("历史回测",trials,calibration,replay,explanation);
+        projection = Line(50,ThemeDrawing.Gold);
+        scenarios = Grid("动态候选对照",("英雄",104),("适配",65),("表现",62),("场次",62),("熟练",62),
+            ("对位",62),("阵容",62),("配合",62),("练习",62),("三类场数",120),("替换后变化",204));
+        preview = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Bottom, Height = U(178), BorderStyle = BorderStyle.None,
+            BackColor = Studio.Sheet(true), ForeColor = ForeColor, AccessibleName = "阵容推演依据" };
+        var hint = Line(65,Studio.Muted(true),
+            "选中候选查看替换结果和禁选后备。后备优先取至少 5 场的最高分可用英雄。三类场数依次为表现、对位、同队。\n" +
+            "适配从 50 分起逐项相加，最终限制在 0–100 分。对位和配合各加 3 胜 3 负平滑，同局多个队友只计一次。\n" +
+            "对方威胁来自已亮英雄的本地标签。缺项表示尚未识别到应对能力，无法据此预测胜负。");
+        hint.Dock = DockStyle.Bottom;
+        scenarios.SelectedIndexChanged += (_,_) => ShowProjection();
+        Page("阵容推演",scenarios,projection,preview,hint);
         Controls.AddRange([tabs,heading]);
         Display(initial);
     }
@@ -112,7 +126,8 @@ internal sealed class DraftReportWindow : Form
         heading.Text = $"{next.Context}    /    {detail.Strategy}    ·    {next.Advice}";
         radar.Display(next);
         scope.Text = $"英雄池识别 {detail.Pool.Length} 名    ·    可用 {detail.Pool.Count(x => x.Available)} 名    ·    适配分不代表胜率";
-        var grids = new[] { pool,matrix,partners,trials };
+        int? previous = scenarios.SelectedItems.Count == 1 ? (scenarios.SelectedItems[0].Tag as DraftMember)?.Id : null;
+        var grids = new[] { pool,matrix,partners,trials,scenarios };
         foreach (var list in grids) { list.BeginUpdate(); list.Items.Clear(); }
         try
         {
@@ -122,9 +137,17 @@ internal sealed class DraftReportWindow : Form
                 var item = new ListViewItem(new[] { hero.Name,hero.Tier,hero.Candidate?.Fit?.ToString() ?? "禁选",
                     hero.Games == 0 ? "—" : $"{hero.Wins}/{hero.Games}",hero.Recent.ToString(),
                     hero.Mastery == 0 ? "—" : $"{hero.Mastery}级",hero.Roles }) {
-                    ToolTipText = (hero.Candidate?.Evidence ?? $"{hero.Name} 已被禁用或其他人选用，暂不推荐。")
+                    ToolTipText = (hero.Candidate?.Evidence ?? detail.Replacement(hero))
                         .ReplaceLineEndings(Environment.NewLine) };
                 pool.Items.Add(item);
+                static string Points(double n) => n.ToString("+0.0;-0.0;0");
+                var pick = hero.Candidate;
+                if (pick?.Scenario is not { } scenario) continue;
+                var score = scenario.Points;
+                scenarios.Items.Add(new ListViewItem(new[] { hero.Name,score.Score.ToString(),Points(score.Form),
+                    Points(score.Experience),Points(score.Mastery),Points(score.Duel),Points(score.Coverage),
+                    Points(score.Partner),Points(score.Practice),scenario.Samples,scenario.Changes })
+                    { Tag = hero, ToolTipText = item.ToolTipText });
             }
             if (pool.Items.Count > 0)
             {
@@ -132,10 +155,34 @@ internal sealed class DraftReportWindow : Form
                 evidence.Text = pool.Items[0].ToolTipText;
             }
             else evidence.Text = "暂无个人英雄池记录，请同步战绩或切换分路。";
+            var selection = scenarios.Items.Cast<ListViewItem>().FirstOrDefault(i => ((DraftMember)i.Tag!).Id == previous)
+                ?? scenarios.Items.Cast<ListViewItem>().FirstOrDefault();
+            if (selection != null) selection.Selected = true;
+            projection.Text = $"{detail.DuelRule}    ·    可用 {scenarios.Items.Count} 名    ·    已识别威胁 {detail.Threats.Length} 类\n{next.Pool.Practice}";
+            ShowProjection();
             ShowMatrix(detail);
             ShowReplay(detail);
         }
         finally { foreach (var list in grids) { list.EndUpdate(); FitColumns(list); } }
+    }
+
+    private void ShowProjection()
+    {
+        if (plan == null) return;
+        var detail = plan.Detail;
+        var item = scenarios.Items.Cast<ListViewItem>().FirstOrDefault(i => i.Selected);
+        var lines = new List<string>();
+        if (item?.Tag is DraftMember { Candidate: { Scenario: { } scenario } pick } hero)
+        {
+            lines.Add($"{hero.Name}    {pick.Stat}    {pick.Confidence}");
+            lines.Add(pick.Preview);
+            lines.Add(scenario.Response);
+            lines.Add(detail.Replacement(hero));
+        }
+        else lines.Add("暂无可用候选，请同步战绩或检查分路和禁选。");
+        lines.Add("当前阵容    ·    对方威胁与我方应对");
+        lines.AddRange(detail.Threats.Select(t => t.Summary).DefaultIfEmpty("等待对方亮出可识别的英雄。"));
+        preview.Text = string.Join(Environment.NewLine,lines);
     }
 
     private void FitColumns(MetricGrid list)
@@ -176,7 +223,8 @@ internal sealed class DraftReportWindow : Form
     {
         var result = detail.Backtest;
         replay.Text = result.Summary;
-        calibration.Text = result.Experience.Summary("场次") + Environment.NewLine + result.Performance.Summary("表现");
+        calibration.Text = string.Join(Environment.NewLine,result.Experience.Summary("场次"),
+            result.Performance.Summary("表现"),result.Audit);
         foreach (var row in result.Trials.Reverse())
             trials.Items.Add(new ListViewItem(new[] { $"{row.At:MM.dd HH:mm}",row.History.ToString(),
                 detail.Name(row.Baseline),detail.Name(row.First),detail.Name(row.Actual),

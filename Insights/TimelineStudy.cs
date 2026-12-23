@@ -37,8 +37,9 @@ internal static class TimelineStudy
     }
 
     internal static IEnumerable<TimelineClip> Fights(Timeline data) => Intervals(data, MomentKind.团战);
+    internal static IEnumerable<TimelineClip> Deaths(Timeline data) => Intervals(data, MomentKind.死亡);
     internal static IEnumerable<TimelineClip> Candidates(Timeline data) =>
-        Intervals(data,MomentKind.死亡).Where(x => x.GoldChange <= -1000);
+        Deaths(data).Where(x => x.GoldChange <= -1000);
 
     internal static LaneSample[] Compare(Game current, Timeline? data, IReadOnlyList<Game> games,
         IReadOnlyDictionary<long,Timeline> cache)

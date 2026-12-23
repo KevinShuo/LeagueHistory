@@ -105,6 +105,7 @@ internal static class DraftChecks
             "extended traits include tactical options and difficulty without assigning unknown champions");
         Strategies(games[0], Lookup);
         InsightsChecks(plan, games[0], Lookup);
+        Scenarios(games,Lookup);
         Simulator(games);
 
         bool opened = false;
@@ -250,6 +251,61 @@ internal static class DraftChecks
         view.Display(Draft.Analyze(DraftState.Empty, [], []));
         Check(tabs.SelectedTab.Controls.OfType<ListView>().Single().Items.Count == 0, "clearing a profile clears the open backtest");
         view.Close();
+    }
+
+    private static void Scenarios(List<Game> history,Func<int,Champion?> lookup)
+    {
+        var state = new DraftState(420,"中路",1,[64],[103,54],[45])
+            { EnemyRoles=["中路","上路"],AllyRoles=["未知"] };
+        DraftPlan Read(DraftState input) => Draft.Analyze(input,history,[],lookup);
+        var plan = Read(state);
+        DraftScenario Pick(DraftPlan source, int hero=1) => source.Detail.Pool.Single(p=>p.Id==hero).Candidate!.Scenario!;
+        var first = Pick(plan);
+        Check(first.FormGames==14 && first.DuelGames==5 && first.PartnerGames==14,"推演分别记录表现、唯一对位和同队样本");
+        Check(first.Points.Duel>0 && first.Points.Partner<0,"对位与同队贡献各自保留方向");
+        Check(plan.Picks.All(p=>p.Scenario!.Points.Score==p.Fit),"候选展示与推演分项使用同一合计");
+        Check(plan.Detail.Pool.Single(p=>p.Id==45).Blocked=="已禁用","英雄池区分禁用");
+        Check(plan.Detail.Pool.Single(p=>p.Id==103).Blocked=="对方已亮","英雄池区分对方选用");
+        Check(Read(state with {Allies=[22]}).Detail.Pool.Single(p=>p.Id==22).Blocked=="队友已亮","英雄池区分队友选用");
+        Check(plan.Detail.Reserve(1) is { Games:>=5, Available:true } backup && backup.Id!=1,"后备优先其他有五场的可用候选");
+        var solo = Read(state with { Bans=[45,25,99,22] });
+        Check(solo.Detail.Reserve(1)==null && solo.Detail.Replacement(solo.Detail.Pool.First()).Contains("暂无其他"),
+            "仅剩一名可用英雄不推荐自身作为后备");
+        Check(plan.Detail.Threats.Single(t=>t.Threat=="开团").Enemies.SequenceEqual(["墨菲特"]),"开团威胁可追溯对方英雄");
+        Check(first.Pending.Contains("开团") && !Pick(plan,25).Pending.Contains("开团"),"更换保护英雄减少未确认的开团应对");
+        Check(Pick(plan,25).Added.Contains("保护"),"替换侧重新增能力");
+        Check(Pick(Read(state with {Self=25})).Lost.Contains("保护"),"替换提示原有保护消失");
+        var maybe = Read(state with {EnemyRoles=["未知","上路"]});
+        Check(Pick(maybe).Points.Duel < first.Points.Duel && Pick(maybe).Points.Duel>0,"单一可能对位降低倍率");
+        var unknown = Read(state with {EnemyRoles=[]});
+        Check(Pick(unknown).Points.Duel==0 && unknown.Counters.Length>0,"多个未分路敌人只展示历史记录");
+        var conflict = Read(state with {EnemyRoles=["中路","中路"]});
+        Check(Pick(conflict).DuelGames==0 && conflict.Detail.DuelRule.Contains("冲突"),"重复敌方位置不得叠加对位依据");
+        Check(Pick(Read(state with {AllyRoles=["中路"]})).DuelGames==0,"我方分路冲突时停用对位贡献");
+        Check(Pick(Read(state with {Lane="未知"})).DuelGames==0,"本人分路待确认时不混合对位贡献");
+        var blank = Read(state with {Enemies=[]});
+        Check(blank.Detail.Threats.Length==0 && Pick(blank).Pending=="—","撤销预选后清除威胁");
+        var capped = Draft.Analyze(state,Enumerable.Range(1,45).Select(i=>history[0] with {Id=i}),[],lookup);
+        Check(Pick(capped) is { FormGames:20, DuelGames:45 },"单英雄近期窗口和历史对位窗口独立");
+        Check(capped.Detail.Backtest.Audit.Contains("尚未改变"),"单候选不制造自适应决策变化");
+        var only = Draft.Analyze(state with {Lane="未知"},[],[new(){ChampionId=25,ChampionPoints=130}],lookup);
+        Check(only.Detail.Pool.Single().Tier=="仅熟练度","仅积分缺等级不误作训练计划");
+
+        using var view=new DraftReportWindow(plan) { StartPosition=FormStartPosition.Manual,Location=new(-32000,-32000) };
+        view.Show();
+        var tabs=view.Controls.OfType<TabControl>().Single();
+        tabs.SelectedIndex=3;
+        Application.DoEvents();
+        var list=tabs.SelectedTab!.Controls.OfType<ListView>().Single();
+        var detail=tabs.SelectedTab.Controls.OfType<TextBox>().Single();
+        Check(list.Items.Count==plan.Detail.Pool.Count(h=>h.Available),"推演表只允许可用候选");
+        list.Items.Cast<ListViewItem>().Single(i=>i.Text=="安妮").Selected=true;
+        Check(detail.Text.Contains("安妮") && detail.Text.Contains("备选"),"选择候选显示针对性的后备和推演");
+        DevelopmentChecks.Capture(view,"draft-scenarios");
+        view.Display(blank);
+        Check(!detail.Text.Contains("墨菲特"),"推演窗口随上一轮敌方预选撤销而更新");
+        view.Display(Draft.Analyze(DraftState.Empty,[],[]));
+        Check(list.Items.Count==0 && !detail.Text.Contains("安妮"),"清空档案后无旧候选或说明残留");
     }
 
     private static void Strategies(Game game, Func<int, Champion?> lookup)

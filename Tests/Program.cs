@@ -17,12 +17,18 @@ internal static class Program
     }
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         League.Program.ConfigureDesktop();
+        if (args is ["--workspace-endurance",var duration] && int.TryParse(duration,out int seconds) && seconds is >= 30 and <= 86400)
+        {
+            Endurance.Workspace(seconds);
+            return;
+        }
         System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         PreferenceChecks.Run();
+        SevenChecks.Run();
         ThemeSixChecks.Run();
         SixChecks.Run();
         DevelopmentChecks.Run();
@@ -157,11 +163,55 @@ internal static class Program
         Check(labels.Length > 0 && labels.All(t => t.Foreground != null), "WPF text foreground " + stage);
     }
 
+    private static void CheckHomeRefresh(FormMain form, HomeView home, HomeModel overview, Archive db,
+        Profile p, Dashboard dash, Action<string> route)
+    {
+        void Period(string tag)
+        {
+            var button = home.Periods.Children.OfType<System.Windows.Controls.Button>().Single(b => Equals(b.Tag,tag));
+            button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        }
+        var dot = home.Curve.Children.OfType<System.Windows.Shapes.Ellipse>().First();
+        route("home");
+        Check(overview.Title=="首页概览" && overview.SwitchTitle=="查看成长报告","返回首页刷新标题和切换按钮");
+        route("growth");
+        Application.DoEvents();
+        Check(home.Curve.Children.Contains(dot),"相同宽度和数据下复用段位曲线");
+        Period("0");
+        Check(((HomeModel)home.DataContext).Report.Title=="今日" && !home.Curve.Children.Contains(dot),
+            "切换日报重算统计和段位曲线");
+        Period("1");
+        var goals = db.Training(p.Key);
+        var weekly = (HomeModel)home.DataContext;
+        db.Write(p,goals:goals with { Plans=[] });
+        home.Present(p,dash.Selection,false);
+        Check(ReferenceEquals(weekly,home.DataContext) && !weekly.PlanSummary.Contains("中路"),
+            "取消计划后保留周报并刷新训练摘要");
+        db.Write(p,goals:goals with { Games=goals.Games+1 });
+        home.Present(p,dash.Selection,false);
+        Check(((HomeModel)home.DataContext).Lines[0].Target.Contains($"{goals.Games+1} 场"),
+            "同一档案调整周目标后刷新首页");
+        db.Write(p,goals:goals);
+        form.GetAppConfig().HomeCards=["参团率"];
+        home.Present(p,dash.Selection,false);
+        form.GetAppConfig().HomeCards[0]="分均视野";
+        home.Present(p,dash.Selection,false);
+        Check(((HomeModel)home.DataContext).Metrics is [{Label:"分均视野"}],"原地更换自选指标也会刷新");
+        form.GetAppConfig().HomeCards=[];
+        home.Present(p,dash.Selection with { Games=[dash.Selection.Games[0] with { Id=99999 }] },false);
+        Check(((HomeModel)home.DataContext).Games.Single().Match.Id==99999,"同账号新战绩替换旧列表");
+        home.Release();
+        Check(home.DataContext==null && home.Curve.Children.Count==0,"释放隐藏首页时清空数据和曲线");
+        home.Present(p,dash.Selection,true);
+        Check(home.DataContext is HomeModel { Games.Length:5 } && home.Curve.Children.Count>0,"释放后重新打开成长中心");
+    }
+
     private static void Smoke(Archive db, Profile p)
     {
         // Standalone DoEvents loops may have restored a plain SynchronizationContext.
         // Match Application.Run so async UI continuations stay on the STA.
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var startup = System.Diagnostics.Stopwatch.StartNew();
         using var form = new FormMain();
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         var type = form.GetType();
@@ -186,6 +236,7 @@ internal static class Program
         var dash = page.Controls.OfType<Dashboard>().Single();
         var home = (HomeView)nav.TabPages[4].Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
         Check(nav.SelectedIndex == 4 && home.IsLoaded && home.ActualWidth > 0, "WPF startup on form load");
+        Console.WriteLine($"BENCHMARK simulated main window construction to first message drain {startup.Elapsed.TotalMilliseconds:F2}ms");
         CheckHomeBrushes(home, "on first render with no profile");
         Check(System.Windows.Media.RenderOptions.ProcessRenderMode==System.Windows.Interop.RenderMode.SoftwareOnly,
             "默认使用低内存渲染，避免显卡驱动为普通桌面控件预分配大块内存");
@@ -214,6 +265,11 @@ internal static class Program
         form.GetAppConfig().HomeModules="banner,metrics,recent";
         home.Present(p,dash.Selection,false);
         Check(((HomeModel)home.DataContext).Games.Length == 5, "WPF home model and navigation");
+        form.GetAppConfig().RecentWidthPercent=68;
+        home.Present(p,dash.Selection,false);
+        Check(home.MatchColumn.Width.Value==68 && home.GoalColumn.Width.Value==32,"首页自定义分栏比例");
+        form.GetAppConfig().RecentWidthPercent=61;
+        home.Present(p,dash.Selection,false);
         void HomeShot(string name,System.Windows.FrameworkElement? element = null)
         {
             var home = element ?? (System.Windows.FrameworkElement)nav.SelectedTab!.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
@@ -292,6 +348,15 @@ internal static class Program
             button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         Click(assistant.Ask);
         Check(assistant.Rows.Items.Count > 0 && assistant.Adopt.IsEnabled, "助手本地查询与分组建议");
+        Click(assistant.Checkpoint);
+        Check(db.Memories(p.Key).Count==1,"战绩助手按所选分组保存教练记忆");
+        form.BeginInvoke(() =>
+        {
+            var dialog = Application.OpenForms.Cast<Form>().First(f=>f.Text.StartsWith("教练记忆"));
+            Check(dialog.Controls.OfType<ListBox>().Single().Items.Count==1,"记忆窗口显示本档案基线");
+            dialog.Close();
+        });
+        Click(assistant.Memory);
         Click(assistant.Adopt);
         Check(db.Training(p.Key).Active.Length == 1 && assistant.Plans.Items.Count == 1, "采纳训练后立即展示当前计划");
         assistant.Rows.BeginAnimation(System.Windows.UIElement.OpacityProperty,null);
@@ -299,6 +364,25 @@ internal static class Program
         Click(assistant.Density);
         Check(db.Training(p.Key).CompactAnalysis,"分析布局按档案保存");
         Click(assistant.Density);
+        assistant.AskLocal("最近20场中路为什么总是输");
+        var answers = assistant.Rows.ItemsSource;
+        var evidence = assistant.ToolText.Text;
+        using var pending = new CancellationTokenSource();
+        typeof(AssistantView).GetField("analysis",flags)!.SetValue(assistant,pending);
+        assistant.Analyze.IsEnabled = false;
+        route.Invoke(form,["journal"]);
+        route.Invoke(form,["assistant"]);
+        Check(pending.IsCancellationRequested && assistant.Analyze.IsEnabled,"离页取消分析，返回后可重新预览请求");
+        Check(ReferenceEquals(answers,assistant.Rows.ItemsSource) && evidence.Length>0 &&
+            assistant.ToolText.Text==evidence && assistant.Related.Visibility==System.Windows.Visibility.Visible,
+            "切页返回战绩助手保留原问题的分析与关联对局");
+        assistant.Present(p,dash.Selection with { Games=[] });
+        Check(assistant.Rows.Items.Count==0 && assistant.Related.Visibility==System.Windows.Visibility.Collapsed,
+            "战绩变化后清除旧分析依据");
+        assistant.Present(p,dash.Selection);
+        assistant.Release();
+        assistant.Present(p,dash.Selection);
+        Check(assistant.Rows.Items.Count>0 && assistant.Question.Text.Contains("中路"),"释放助手后按原查询重算");
         route.Invoke(form,["journal"]);
         Application.DoEvents();
         Check(nav.SelectedIndex > 4 && nav.SelectedTab!.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Any(),
@@ -336,9 +420,13 @@ internal static class Program
         Check(nav.SelectedIndex == 3 && dash.Section == 5, "career archive shortcut");
         route.Invoke(form,["home"]);
         Check(((HomeModel)home.DataContext).PlanSummary.Contains("中路"),"首页展示已采纳的个人计划");
+        var overview = (HomeModel)home.DataContext;
         form.Controls.Find("growth",true).OfType<Button>().Single().PerformClick();
         HomeShot("growth");
         Check(((HomeModel)home.DataContext).Title == "成长中心", "career view");
+        Check(ReferenceEquals(overview,home.DataContext) && overview.SwitchTitle=="返回首页",
+            "首页与成长中心共享未变化的统计和列表");
+        CheckHomeRefresh(form,home,overview,db,p,dash,destination=>route.Invoke(form,[destination]));
         nav.SelectedTab = page;
         var tabs = dash.Controls.OfType<TabControl>().Single();
         for (int i = 0; i < tabs.TabCount; i++)
@@ -373,7 +461,7 @@ internal static class Program
             Endurance.Run(form,dash,p,destination=>route.Invoke(form,[destination]),seconds);
         if (Environment.GetEnvironmentVariable("LEAGUE_BENCHMARK")=="1")
         {
-            var timings=new List<double>();
+            var samples=new List<(string Page,double Ms)>();
             var watch=new System.Diagnostics.Stopwatch();
             foreach(var i in Enumerable.Range(0,6))
             foreach(var destination in new[]{"home","journal","assistant","growth"})
@@ -381,8 +469,11 @@ internal static class Program
                 watch.Restart();
                 route.Invoke(form,[destination]);
                 Application.DoEvents();
-                if(i>0) timings.Add(watch.Elapsed.TotalMilliseconds);
+                if(i>0) samples.Add((destination,watch.Elapsed.TotalMilliseconds));
             }
+            foreach (var group in samples.GroupBy(s => s.Page))
+                Console.WriteLine($"BENCHMARK navigation {group.Key} median={group.Select(s => s.Ms).Order().ElementAt(group.Count()/2):F2}ms");
+            var timings = samples.Select(s => s.Ms).Order().ToArray();
             var process=System.Diagnostics.Process.GetCurrentProcess();
             using (process)
             {
@@ -401,7 +492,7 @@ internal static class Program
                 watch.Restart();
                 RunIdle(30);
                 var cpu=(process.TotalProcessorTime-start).TotalMilliseconds/watch.Elapsed.TotalMilliseconds/Environment.ProcessorCount*100;
-                Console.WriteLine($"BENCHMARK 24 games warm navigation median={timings.Order().ElementAt(10):F2}ms p95={timings.Order().ElementAt(18):F2}ms idle30s={cpu:F2}%");
+                Console.WriteLine($"BENCHMARK 24 games warm navigation median={timings[10]:F2}ms p95={timings[18]:F2}ms idle30s={cpu:F2}%");
             }
         }
         if (int.TryParse(Environment.GetEnvironmentVariable("LEAGUE_TEST_CYCLES"),out int cycles) && cycles > 0)

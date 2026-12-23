@@ -14,15 +14,18 @@ internal sealed class SocialLabWindow : Form
     internal event Action<Game>? OpenGame;
     private readonly Label coverage = new();
     private readonly ComboBox filter = new();
-    private readonly ListView history = new MetricGrid();
+    internal readonly ComboBox Scope = new();
+    internal readonly ListView History = new MetricGrid();
+    private readonly Profile? profile;
     private readonly SocialGraph graph = new();
     private SocialLab.Report report = new([],[],0,[]);
     private bool filling;
     private Person[] visiblePeople = [];
     private Person? Selected => Contacts.SelectedIndices.Count == 1 ? visiblePeople.ElementAtOrDefault(Contacts.SelectedIndices[0]) : null;
 
-    internal SocialLabWindow(bool dark,Rectangle screen,string account)
+    internal SocialLabWindow(bool dark,Rectangle screen,string account,Profile? profile=null)
     {
+        this.profile = profile;
         Text = $"社交分析  ·  {account}";
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = false;
@@ -102,9 +105,13 @@ internal sealed class SocialLabWindow : Form
         Sidebar.ReadOnly = Sidebar.Multiline = true;
         Sidebar.ScrollBars = ScrollBars.Vertical;
         Sidebar.BorderStyle = BorderStyle.None;
-        Sidebar.AccessibleName = "人物详情、双排日期、组合及昵称变化";
+        Sidebar.AccessibleName = "双排默契与变化、组合推荐、相遇日期及昵称变化";
         Caption(new(),0,3,"搭档排行  ·  按确认双排场次排序，关系图显示高频敌友");
-        Caption(new(),1,3,"人物相遇记录  ·  双击打开对局，胜负按我方统计");
+        Put(Scope,1,3);
+        Scope.DropDownStyle = ComboBoxStyle.DropDownList;
+        Scope.FlatStyle = FlatStyle.Flat;
+        Scope.AccessibleName = "筛选相遇记录和推荐组合";
+        Scope.SelectedIndexChanged += (_,_) => ShowHistory();
         void Grid(ListView view,int col,params (string Title,int Width)[] fields)
         {
             Put(view,col,4);
@@ -123,21 +130,21 @@ internal sealed class SocialLabWindow : Form
             };
         }
         Grid(Contacts,0,("玩家",116),("双排",58),("胜率",62),("天数",52),("同队",53),("对手",54),("分组",90),("提醒",54));
-        Grid(history,1,("日期",98),("关系",64),("胜负",54),("英雄组合",154));
+        Grid(History,1,("日期",98),("关系",64),("我方",54),("英雄组合",154));
         Contacts.VirtualMode = true;
         Contacts.RetrieveVirtualItem += (_,e) =>
         {
             var p = visiblePeople[e.ItemIndex];
-            string rate = p.Duos.Count == 0 ? "—" : $"{100d*p.Duos.Count(d => d.Game.Win)/p.Duos.Count:0}%";
+            string rate = p.Duos.Count == 0 ? "—" : p.Duos.Count < 5 ? "少" : $"{100d*p.Duos.Count(d => d.Game.Win)/p.Duos.Count:0}%";
             e.Item = new ListViewItem([p.Note.Name,$"{p.Duos.Count}",rate,$"{p.Dates.Length}",$"{p.Allies}",
                 $"{p.Enemies}",p.Note.Group ?? "",p.Note.Remind ? "开" : ""]) { ToolTipText=p.Note.Name };
         };
         Query.TextChanged += (_,_) => Filter();
         filter.SelectedIndexChanged += (_,_) => Filter();
         Contacts.SelectedIndexChanged += (_,_) => { if (!filling) ShowPerson(); };
-        history.ItemActivate += (_,_) =>
+        History.ItemActivate += (_,_) =>
         {
-            if (history.SelectedItems.Count == 1 && history.SelectedItems[0].Tag is Game game) OpenGame?.Invoke(game);
+            if (History.SelectedItems.Count == 1 && History.SelectedItems[0].Tag is Game game) OpenGame?.Invoke(game);
         };
         graph.Picked += person =>
         {
@@ -159,14 +166,14 @@ internal sealed class SocialLabWindow : Form
 
     internal void Present(ArchiveData data,string? target=null)
     {
-        report = Analyze(data);
+        report = Analyze(data,profile);
         filling = true;
         string selected = filter.Text;
         string[] groups = Groups(data);
         Group.Items.Clear();
         Group.Items.AddRange(groups);
         filter.Items.Clear();
-        filter.Items.AddRange(["全部关系","确认双排","曾是队友","曾是对手","重遇提醒",..groups.Select(g => "分组 · "+g)]);
+        filter.Items.AddRange(["全部关系","确认双排","曾是队友","曾是对手","重遇提醒","有推荐组合",..groups.Select(g => "分组 · "+g)]);
         filter.SelectedIndex = Math.Max(0,filter.Items.IndexOf(selected));
         filling = false;
         int known = report.Solo.Count + report.Duo.Count;
@@ -189,7 +196,8 @@ internal sealed class SocialLabWindow : Form
             return filter.SelectedIndex switch
             {
                 1 => p.Duos.Count > 0, 2 => p.Allies > 0, 3 => p.Enemies > 0, 4 => p.Note.Remind,
-                >=5 => string.Equals("分组 · "+p.Note.Group,filter.Text,StringComparison.OrdinalIgnoreCase),
+                5 => p.Suggestions.Length > 0,
+                >=6 => string.Equals("分组 · "+p.Note.Group,filter.Text,StringComparison.OrdinalIgnoreCase),
                 _ => true
             };
         }
@@ -212,14 +220,24 @@ internal sealed class SocialLabWindow : Form
         Group.Enabled = Remind.Enabled = Save.Enabled = p != null;
         Remind.Checked = p?.Note.Remind == true;
         Group.Text = p?.Note.Group ?? "";
-        Sidebar.Text = p?.Details() ?? "未找到相遇记录。请检查昵称、分组或本地战绩。";
-        history.BeginUpdate();
-        history.Items.Clear();
-        if (p != null)
-            foreach (var e in p.History)
-                history.Items.Add(new ListViewItem([e.Game.At.ToString("yyyy-MM-dd"),e.Duo ? "双排" : e.Peer.Ally ? "队友" : "对手",
-                    e.Game.Win ? "胜" : "负",$"{e.Game.Hero} + {e.Peer.Hero}"])
-                    { Tag=e.Game,ToolTipText=$"{e.Game.At:yyyy-MM-dd HH:mm}   {e.Game.Mode}   {e.Peer.Name}" });
-        history.EndUpdate();
+        Sidebar.Text = p?.Details(report) ?? "未找到相遇记录。请检查昵称、分组或本地战绩。";
+        Scope.Items.Clear();
+        Scope.Items.AddRange(["全部相遇  ·  双击复盘，可筛选确认双排和推荐组合","仅确认双排"]);
+        if (p != null) Scope.Items.AddRange(p.Suggestions);
+        Scope.Enabled = p?.Duos.Count > 0;
+        Scope.SelectedIndex = 0;
+    }
+
+    private void ShowHistory()
+    {
+        IEnumerable<Encounter> rows = Scope.SelectedItem is Pairing pair ? pair.Games :
+            Scope.SelectedIndex == 1 ? Selected?.Duos ?? [] : Selected?.History ?? [];
+        History.BeginUpdate();
+        History.Items.Clear();
+        foreach (var e in rows)
+            History.Items.Add(new ListViewItem([e.Game.At.ToString("yyyy-MM-dd"),e.Duo ? "双排" : e.Peer.Ally ? "同队" : "对手",
+                e.Game.Win ? "胜" : "负",$"{e.Game.Hero} {(e.Peer.Ally ? "+" : "对阵")} {e.Peer.Hero}"])
+                { Tag=e.Game,ToolTipText=$"{e.Game.At:yyyy-MM-dd HH:mm}   {e.Game.Mode}   {e.Peer.Name}" });
+        History.EndUpdate();
     }
 }

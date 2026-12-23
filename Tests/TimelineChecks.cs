@@ -98,6 +98,57 @@ internal static class TimelineChecks
         Console.WriteLine("PASS 地图真实坐标、助攻缺失分母与录像跳转");
     }
 
+    private static void DecisionChecks(Game game, Timeline timeline, JObject source)
+    {
+        static void Expect(bool ok,string label)=>DevelopmentChecks.Check(ok,"阶段分析 · "+label);
+        ReviewDecision[] Read(Timeline? line, int n=5) =>
+            ReviewDecisions.Build(game,line,[new(10,500,200,n),new(15,120,300,n)]);
+        var rows=Read(timeline);
+        Expect(Read(null).Length==0,"缺少时间线保留空片段");
+        Expect(ReviewDecisions.Build(game with {OwnerId="other"},timeline,[]).Length==0,"拒用其他账号的时间线");
+        Expect(ReviewDecisions.Build(game with {Id=5},timeline,[]).Length==0,"拒用其他对局的采样");
+        Expect(rows.Select(r=>r.Start).SequenceEqual(rows.Select(r=>r.Start).Order()),"混合事件按回看秒数排序");
+        var turn=rows.Single(r=>r.Category=="经济");
+        Expect(turn is {Start:600} && turn.Title.Contains("被反超") && turn.Title.Contains("-1600"),"从真实反超区间起点定位");
+        Expect(turn.Detail.Contains("资源 2 项") && turn.Detail.Contains("死亡 1 次"),"区间注明同期目标与死亡");
+        var lane=rows.Where(r=>r.Category=="对线").ToArray();
+        Expect(lane.Length==2 && lane[0].Detail.Contains("+300"),"五个历史样本允许同路对线评价");
+        Expect(Read(timeline,4).First(r=>r.Category=="对线").Detail.Contains("未满 5"),"四个样本不下结论");
+        Expect(lane[1].Detail.Contains("-380") && lane[1].Detail.Contains("补刀差 —"),"对线变化保留缺失补刀差");
+        var death=rows.Single(r=>r.Category=="死亡");
+        Expect(death.Start==602 && death.Title.Contains("大幅回落"),"死亡提示对应真实时点和同期经济回落");
+        Expect(death.Detail.Contains("附近估算团战") && death.Detail.Contains("未匹配到有坐标"),"仅关联有空间证据的事件");
+        var fight=rows.Single(r=>r.Category=="团战");
+        Expect(fight.Start==602 && fight.Detail.Contains("净击杀占优但同期经济差回落"),"团战区分人头与经济变化方向");
+        Expect(fight.Detail.Contains("有本人记录"),"团战保留本人参与依据");
+        Expect(rows.Where(r=>r.Category=="资源").All(r=>r.Detail.Contains("本人参与未知")),"资源没有助攻信息时保留未知");
+
+        var modified=Timeline.Read(game,source);
+        modified.Events.RemoveAll(e=>e.Kind==MomentKind.目标);
+        modified.Events.Add(new(632,MomentKind.目标,"我方目标",new(4200,1800),AlliedObjective:true,Involved:true));
+        modified.Events.Add(new(662,MomentKind.目标,"敌方目标",new(9000,7000),AlliedObjective:false));
+        modified.Events.Add(new(700,MomentKind.目标,"归属未知",new(1400,1500)));
+        var linked=Read(modified);
+        Expect(linked.Single(r=>r.Category=="死亡").Detail.Contains("附近目标"),"含 30 秒和 3000 距离边界");
+        Expect(linked.Single(r=>r.Start==632).Detail.Contains("同期另一方获得"),"相反归属的资源在 30 秒边界提示交换");
+        Expect(linked.Single(r=>r.Start==700).Detail.Contains("未找到"),"资源未知阵营不配对");
+        Expect(linked.Single(r=>r.Category=="团战").Detail.Contains("资源记录 1 项"),"只统计团后 45 秒内附近有坐标目标");
+        modified.Events[modified.Events.Count-3]=modified.Events[^3] with {Place=new(4201,1800)};
+        Expect(Read(modified).Single(r=>r.Category=="死亡").Detail.Contains("未匹配到有坐标"),"超过三千距离不关联死亡");
+        modified.Events[modified.Events.Count-2]=modified.Events[^2] with {Time=663};
+        Expect(Read(modified).Single(r=>r.Start==632).Detail.Contains("未找到"),"超过三十秒不提示资源交换");
+        modified.Frames.Insert(1,modified.Frames[0] with {Time=632,TeamLead=null});
+        Expect(ReviewReport.Resources(modified).First().Change==null,"目标同秒缺失团队采样时不跨缺口估算");
+        Expect(!Read(modified).Any(r=>r.Category=="经济"),"不跨缺失帧生成经济转折");
+        modified.Frames.RemoveAt(1);
+        modified.Frames[1]=modified.Frames[1] with {TeamLead=0};
+        Expect(Read(modified).Single(r=>r.Category=="死亡").Title.Contains("大幅回落"),"负一千恰达回落阈值");
+        Expect(Read(modified).Single(r=>r.Category=="经济").Title.Contains("波动"),"扳平不标为反超");
+        modified.Frames[1]=modified.Frames[1] with {TeamLead=1};
+        Expect(!Read(modified).Single(r=>r.Category=="死亡").Title.Contains("大幅回落"),"负九百九十九未达阈值");
+        Expect(!ReviewDecisions.Caution.Contains("PRIVATE") && ReviewDecisions.Caution.Contains("不能据此判断"),"提示局限且不暴露参与者身份");
+    }
+
     internal static void Run()
     {
         static void Check(bool ok, string message)
@@ -166,6 +217,7 @@ internal static class TimelineChecks
             history.Single(p => p.Minute == 12) is { Current: null, Mean: null, Count: 0 },
             "历史曲线仅含同英雄同模式同分路的有效逐分钟采样，缺口不补零");
         VisualCheck(game, json);
+        DecisionChecks(game,data,json);
         var folder = Directory.CreateTempSubdirectory("League-ReviewTimeline-");
         try
         {
@@ -190,6 +242,18 @@ internal static class TimelineChecks
             work.Favorite();
             T Find<T>(string name) where T : Control => (T)work.Controls.Find(name,true).Single();
             var cause = Find<DeskPicker>("ReviewCause");
+            var decisions=Find<ListBox>("ReviewDecisions");
+            work.Tabs.SelectedTab=work.Tabs.TabPages.Cast<TabPage>().Single(t=>t.Text=="阶段分析");
+            decisions.SelectedItem=decisions.Items.OfType<ReviewDecision>().Single(d=>d.Category=="经济");
+            DevelopmentChecks.Check(!Find<Button>("ReviewClassify").Enabled,"非死亡片段禁用归因");
+            Find<Button>("ReviewSeek").PerformClick();
+            DevelopmentChecks.Check(work.Tabs.SelectedTab==work.Playback && attached.Second==600,"从阶段分析跳转原局真实波动区间");
+            work.Tabs.SelectedTab=work.Tabs.TabPages.Cast<TabPage>().Single(t=>t.Text=="阶段分析");
+            decisions.SelectedItem=decisions.Items.OfType<ReviewDecision>().Single(d=>d.Category=="死亡");
+            DevelopmentChecks.Capture(work,"review-decisions");
+            Find<Button>("ReviewClassify").PerformClick();
+            DevelopmentChecks.Check(work.Tabs.SelectedTab==work.Marks && Find<DeskPicker>("ReviewDeaths").SelectedItem is Moment {Time:602} &&
+                archive.ReadReview(profile,game).Marks.All(m=>m.Cause==null),"归因入口仅预选对应死亡，等待本人确认");
             cause.SelectedIndex = (int)DeathReason.追击过深;
             Find<Button>("SetDeathCause").PerformClick();
             cause.SelectedIndex = (int)DeathReason.视野不足;
@@ -209,6 +273,7 @@ internal static class TimelineChecks
             Find<Button>("LocateMark").PerformClick();
             Check(position == 602 && work.Tabs.SelectedTab == work.Playback, "双向定位收藏并联动录像秒数");
             work.Attach(null);
+            DevelopmentChecks.Check(decisions.Items.Count==1 && !Find<Button>("ReviewSeek").Enabled,"卸载时间线清除可定位片段");
             Check(!Find<Button>("SetDeathCause").Enabled && archive.ReadReview(profile,game).Marks.Length == 2,
                 "时间线移除后禁用分类但保留私人记录");
         }

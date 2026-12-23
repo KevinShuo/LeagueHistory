@@ -62,7 +62,7 @@ internal sealed partial class ReviewWorkbench : Panel
             BackColor = BackColor, ForeColor = ForeColor, ScrollBars = ScrollBars.Vertical,
             Text = ReviewReport.Phases(game, null), AccessibleName = "对线、顺逆风和资源分析"
         };
-        Page("阶段分析").Controls.Add(phases);
+        BuildDecisions(Page("阶段分析"));
         HistoryPage = Page("同英雄对照");
         previous = ReviewReport.History(game, games);
         comparison = new ReviewLaneChart(night);
@@ -109,7 +109,9 @@ internal sealed partial class ReviewWorkbench : Panel
     internal void SetHistory(IReadOnlyDictionary<long,Timeline> cache)
     {
         history = cache;
-        comparison.Display(TimelineStudy.Compare(game,Timeline?.Data,previous,cache),Timeline != null);
+        var samples = TimelineStudy.Compare(game,Timeline?.Data,previous,cache);
+        comparison.Display(samples,Timeline != null);
+        ShowDecisions(samples);
     }
 
     private void History(TabPage page, Game[] rows)
@@ -133,11 +135,11 @@ internal sealed partial class ReviewWorkbench : Panel
 
     internal void Attach(TimelineView? view)
     {
+        if (view != null && !view.Data.Matches(game)) throw new InvalidDataException("时间线与本局不匹配。");
         Timeline?.Dispose();
         Timeline = view;
         emptyTimeline.Visible = view == null;
         if (view != null) Playback.Controls.Add(view);
-        phases.Text = ReviewReport.Phases(game, view?.Data);
         visual.Display(view?.Data);
         SetHistory(history);
         deaths.Items.Clear();

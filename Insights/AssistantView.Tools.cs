@@ -12,7 +12,7 @@ internal sealed partial class AssistantView
         if (sender is W.FrameworkElement {DataContext:InsightRow row}) InspectRows(row.Name,row.Ids);
     }
 
-    private void InspectRows(string name,long[] source)
+    private void InspectRows(string name,long[] source,IEnumerable<Game>? scope=null)
     {
         if(profile is not {} account)return;
         using var dialog=Review.Dialog($"统计依据  /  {name}  ·  {source.Length} 场",host.NightMode);
@@ -22,7 +22,7 @@ internal sealed partial class AssistantView
         var bar=new FlowLayoutPanel {Dock=DockStyle.Bottom,AutoSize=true};
         dialog.Controls.AddRange([list,bar]);
 
-        var byId=report.Games.ToDictionary(g=>g.Id);
+        var byId=(scope ?? report.Games).DistinctBy(g=>g.Id).ToDictionary(g=>g.Id);
         var matches=source.Where(byId.ContainsKey).Distinct().Select(id=>byId[id]).ToArray();
         foreach(var g in matches)
             list.Items.Add($"{g.At:yyyy.MM.dd HH:mm}     {HeroName(g)}  ·  {g.Role}     {(g.Win?"胜":"负")}     {g.Kills}/{g.Deaths}/{g.Assists}     {g.Mode}");

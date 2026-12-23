@@ -35,8 +35,8 @@ internal static class ReviewReport
             while (j < frames.Length && frames[j].Time == goal.Time) j++;
             var before = i == 0 ? null : frames[i - 1];
             var after = j == frames.Length ? null : frames[j];
-            bool continuous = before != null && after != null &&
-                (j == i ? after.Time - before.Time <= 90 :
+            bool continuous = before?.TeamLead != null && after?.TeamLead != null &&
+                (j == i ? after.Time - before.Time <= 90 : j == i + 1 && frames[i].TeamLead.HasValue &&
                     goal.Time - before.Time <= 90 && after.Time - goal.Time <= 90);
             yield return continuous ? new(goal, before, after) : new(goal, null, null);
         }

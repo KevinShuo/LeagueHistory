@@ -12,7 +12,7 @@ internal sealed record HeroSample(string Name, Game[] Games)
 
 internal sealed record HeroOrder(Game Match, Moment[] Events);
 
-internal sealed record HeroStats(Game[] Matches, PersonalBest[] Bests, HeroSample[] Growth,
+internal sealed partial record HeroStats(Game[] Matches, PersonalBest[] Bests, HeroSample[] Growth,
     HeroSample[] Duels, HeroSample[] Partners, HeroSample[] Patches, HeroSample[] Lanes, HeroSample[] Runes)
 {
     internal static IEnumerable<Game> Owned(Profile profile, IEnumerable<Game> games) => games
@@ -35,7 +35,7 @@ internal sealed record HeroStats(Game[] Matches, PersonalBest[] Bests, HeroSampl
             var pairs = games.SelectMany(game =>
             {
                 var peers = game.Peers.Where(p => p.Ally == ally &&
-                    (ally || (game.Role is not ("" or "未知") && p.Role == game.Role))).ToArray();
+                    (ally || (KnownLane(game.Role) && p.Role == game.Role))).ToArray();
                 if (!ally && peers.Length != 1) peers = [];
                 return peers.Where(p => p.ChampionId > 0).DistinctBy(p => p.ChampionId)
                     .Select(peer => (game,peer));
@@ -59,19 +59,23 @@ internal sealed record HeroStats(Game[] Matches, PersonalBest[] Bests, HeroSampl
             By(games.Where(g => !string.IsNullOrWhiteSpace(g.Patch)), g => g.Patch)
                 .OrderByDescending(x => x.Games[^1].At).ToArray(),
             By(games, g => string.IsNullOrWhiteSpace(g.Role) ? "未知" : g.Role),
-            By(games.Where(g => g.Keystone > 0), Rune));
+            By(games.Where(g => g.Keystone > 0), g => $"{Rune(g)} · {g.Role}"));
     }
 
     // A final inventory does not establish purchase order. Keep sales and reversals intact.
     internal HeroOrder[] Orders(Archive archive, Profile profile, CancellationToken token)
     {
         var rows = new List<HeroOrder>();
-        foreach (var game in Matches.Reverse())
+        foreach (var batch in Matches.Reverse().Chunk(40))
         {
             token.ThrowIfCancellationRequested();
-            if (archive.ReadTimeline(profile, game) is not { } line) continue;
-            var events = line.Events.Where(e => e.Kind == MomentKind.出装).OrderBy(e => e.Time).ToArray();
-            if (events.Any(e => e.Caption == "购买" && e.Item > 0)) rows.Add(new(game,events));
+            var lines = archive.ReadTimelines(profile,batch);
+            foreach (var game in batch)
+            {
+                if (!lines.TryGetValue(game.Id,out var line)) continue;
+                var events = line.Events.Where(e => e.Kind == MomentKind.出装).OrderBy(e => e.Time).ToArray();
+                if (events.Any(e => e.Caption == "购买" && e.Item > 0)) rows.Add(new(game,events));
+            }
         }
         return rows.ToArray();
     }

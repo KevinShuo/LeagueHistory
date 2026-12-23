@@ -7,8 +7,10 @@ internal record PortraitPoint(Game Game, int Score);
 internal record Portrait(string Lane, int Count, PortraitAxis[] Axes, PortraitPoint[] Trend)
 {
     internal static Portrait Read(PlayerMatchInfo info, int queue, string lane)
+        => FromSamples(Scouting.Samples(info, queue).Mode,lane);
+
+    internal static Portrait FromSamples(Game[] games, string lane)
     {
-        var games = Scouting.Samples(info, queue).Mode;
         if (lane is "" or "未知") lane = "全部分路";
         if (lane != "全部分路") games = games.Where(g => g.Role == lane).ToArray();
         // Local display scales, not population percentiles. The endpoints and

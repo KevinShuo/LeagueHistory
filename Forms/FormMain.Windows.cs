@@ -5,6 +5,13 @@ namespace League;
 
 public partial class FormMain
 {
+    internal static Rectangle DockBounds(Rectangle work,Size minimum,bool right)
+    {
+        int half = right ? work.Width-work.Width/2 : work.Width/2;
+        int width = Math.Min(work.Width,Math.Max(minimum.Width,half));
+        return new(right ? work.Right-width : work.Left,work.Top,width,work.Height);
+    }
+
     internal static Rectangle FitToScreen(Rectangle window,Rectangle work,int index)
     {
         var size=new Size(Math.Min(window.Width,work.Width),Math.Min(window.Height,work.Height));
@@ -64,6 +71,19 @@ public partial class FormMain
         }
         Review.ActionButton(bar,"移动所选").Click+=(_,_)=>MoveTools(false);
         Review.ActionButton(bar,"全部移入并层叠").Click+=(_,_)=>MoveTools(true);
+        void DockSelected(bool right)
+        {
+            if (list.SelectedIndex<0 || monitor.SelectedIndex<0) return;
+            var window=windows[list.SelectedIndex];
+            if (window.IsDisposed) return;
+            var work=displays[monitor.SelectedIndex].WorkingArea;
+            window.WindowState=FormWindowState.Normal;
+            window.Bounds=DockBounds(work,window.MinimumSize,right);
+            window.Location=new Point(right ? Math.Max(work.Left,work.Right-window.Width) : work.Left,work.Top);
+            RefreshList();
+        }
+        Review.ActionButton(bar,"靠左停靠").Click+=(_,_)=>DockSelected(false);
+        Review.ActionButton(bar,"靠右停靠").Click+=(_,_)=>DockSelected(true);
         Review.ActionButton(bar,"切换窗口").DialogResult=DialogResult.OK;
         list.DoubleClick+=(_,_)=>control.DialogResult=DialogResult.OK;
         if(control.ShowDialog(this)==DialogResult.OK && list.SelectedIndex>=0)RaiseWindow(windows[list.SelectedIndex]);

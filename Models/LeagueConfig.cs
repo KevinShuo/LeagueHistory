@@ -14,6 +14,7 @@ namespace League.Models
         public string HomeModules { get; set; } = "banner,metrics,recent";
         public bool LocalArtwork { get; set; }
         public string[] HomeCards { get; set; } = [];
+        public int RecentWidthPercent { get; set; } = 61;
         public Insights.AnalysisSettings Analysis { get; set; } = new();
         public Insights.AnalysisSettings[] SavedModels { get; set; } = [];
         public string Theme { get; set; } = "深色";

@@ -39,7 +39,7 @@ internal sealed record DraftState(int Queue, string Lane, int Self, int[] Allies
 }
 
 internal record DraftRow(string Title, string Stat, string Reason, string Confidence = "", string Evidence = "",
-    string Version = "", string Preview = "", string Tactic = "", int? Fit = null);
+    string Version = "", string Preview = "", string Tactic = "", int? Fit = null, DraftScenario? Scenario = null);
 internal record DraftPool(int Tried, int Regular, int Available, string Practice, string Diagnosis)
 {
     public string Summary => $"英雄池   用过 {Tried} 名   ·   常用 {Regular} 名（≥5 场）   ·   禁选后可用 {Available} 名    |    {Diagnosis}";
@@ -132,11 +132,18 @@ internal static class Draft
         var us = ours.Counts;
         var them = theirs.Counts;
         var core = new DraftCoverage(state.Allies, Abilities).Counts;
+        var threats = DraftPressure.Read(friends,state.Enemies,Abilities,Name);
         var unavailable = state.Bans.Concat(state.Enemies).Concat(state.Allies).ToHashSet();
         var exact = state.Enemies.Where((_, i) => assigned && i < state.EnemyRoles.Length &&
             state.EnemyRoles[i] == state.Lane).ToArray();
         var opponents = exact.Length > 0 ? exact : state.Enemies.Where((_, i) => !assigned ||
             i >= state.EnemyRoles.Length || state.EnemyRoles[i] is "未知" or "").ToArray();
+        bool conflict = exact.Length > 1 || assigned && state.AllyRoles.Contains(state.Lane);
+        bool single = assigned && !conflict && opponents.Length == 1;
+        string duelRule = state.Enemies.Length == 0 ? "尚无对手，对位不计分" :
+            !assigned ? "分路待确认，对位不计分" : conflict ? "分路冲突，对位不计分" :
+            !single ? "对位未唯一确定，对位不计分" : exact.Length == 1 ? $"同分路 {Name(opponents[0])}" :
+                $"可能对位 {Name(opponents[0])}，对位倍率从 24 降至 20";
         var duels = lane.Where(g => g.Role is not ("" or "未知"))
             .Select(g => (Game: g, Opponents: g.Peers.Where(p => !p.Ally && p.Role == g.Role && p.ChampionId > 0).ToArray()))
             .Where(x => x.Opponents.Length == 1)
@@ -186,14 +193,17 @@ internal static class Draft
             string tactic = threat.Length == 0 ? "" : response + "   ·   对方" + threat + "   " +
                 string.Join("、", state.Enemies.Where(enemy => Abilities(enemy).Contains(threat)).Select(Name));
             bool balance = (core["物理"] >= 2 && added.Contains("魔法")) || (core["魔法"] >= 2 && added.Contains("物理"));
-            var matchup = Result.From(duels.Where(d => d.Pick == id && opponents.Contains(d.Opponent)));
+            var matchup = Result.From(duels.Where(d => single && d.Pick == id && opponents.Contains(d.Opponent)));
             var pairing = together.GetValueOrDefault(id) ?? new Result(0, 0);
             var version = new Result(form.VersionGames,form.VersionWins);
             var target = targets.FirstOrDefault(p => p.HeroId == id);
             double practiceScore = target != null ? 14 : n < 5 ? 6 : 0;
-            double coverage = 2 * Math.Min(added.Length, 3) + (tactic.Length > 0 ? 4 : 0) + (balance ? 4 : 0);
+            int answers = threats.Where(t => core[t.Answer] == 0 && tags.Contains(t.Answer))
+                .Select(t => t.Answer).Distinct().Count();
+            int responsePoints = (tactic.Length > 0 ? 4 : 0) + Math.Clamp(answers - 1,0,2);
+            double coverage = 2 * Math.Min(added.Length, 3) + responsePoints + (balance ? 4 : 0);
             var fit = new DraftFit(form.Performance * formWeight * scale,form.Experience * expWeight * scale,
-                familiarity * weights.Form * scale, matchup.Offset * 24 * weights.Duel * scale,
+                familiarity * weights.Form * scale, matchup.Offset * (exact.Length == 1 ? 24 : 20) * weights.Duel * scale,
                 coverage * weights.Coverage * scale, pairing.Offset * 12 * weights.Partner * scale,
                 practiceScore * weights.Practice * scale);
             string stat = n > 0 ? $"{n} 场 {wins} 胜 · KDA {recent.Average(g => g.Kda):F1}" : "无近期分路样本";
@@ -212,9 +222,13 @@ internal static class Draft
                 (adaptive ? "    按历史实选结果微调，详见回测" : ""));
             if (target != null) evidence.Add($"{target.Period}训练计划    {target.Objective}");
             if (tags.Length > 0) evidence.Add($"本地特征    {string.Join("、", tags)}");
-            string preview = ours.Preview(Name(id), new DraftCoverage(state.Allies.Append(id), Abilities),
-                tags.Any(DraftCoverage.Types.Contains));
+            var after = new DraftCoverage(state.Allies.Append(id), Abilities);
+            var scenario = DraftScenario.Create(fit,n,matchup.Count,pairing.Count,ours,after,tags,threats);
+            string preview = ours.Preview(Name(id), after, scenario.Known);
             evidence.Add(preview);
+            evidence.Add(duelRule + "    表现 / 对位 / 同队场数    " + scenario.Samples);
+            evidence.Add($"阵容原始分    补位 {2 * Math.Min(added.Length,3)}    应对 {responsePoints}    伤害平衡 {(balance ? 4 : 0)}");
+            if (threats.Length > 0) evidence.Add(scenario.Response);
             if (tactic.Length > 0) evidence.Add($"特征应对参考    {tactic}（未计入个人对位场数）");
             if (added.Length > 0) evidence.Add($"队友尚未确认的能力    {string.Join("、", added)}");
             if (matchup.Count > 0) evidence.Add($"与对方已亮英雄对位    {matchup.Summary}");
@@ -222,7 +236,7 @@ internal static class Draft
             if (n < 5) evidence.Add("同分路样本不足 5 场，胜负参考价值有限");
             string recorded = version.Count > 0 ? $"最近记录版本 {patch} · {version.Count} 场 {version.Wins} 胜" : "";
             if (recorded.Length > 0) evidence.Add(recorded + (version.Count < 3 ? "（不足 3 场，不计权重）" : "（低权重）"));
-            return (id, n, wins, score: fit.Raw, row: new DraftRow(Name(id), stat, reason, confidence, string.Join("\n", evidence), recorded, preview, tactic, fit.Score));
+            return (id, n, wins, score: fit.Raw, row: new DraftRow(Name(id), stat, reason, confidence, string.Join("\n", evidence), recorded, preview, tactic, fit.Score, scenario));
         }).OrderByDescending(x => x.score).ThenBy(x => x.id).ToArray();
 
         var focus = state.Self > 0 ? state.Self : choices.FirstOrDefault().id;
@@ -287,7 +301,12 @@ internal static class Draft
                 .Select(g => $"{g.Key} {g.Count()}");
             return new DraftMember(id,Name(id),playedHere.Length,playedHere.Count(g => g.Win),
                 lane.Take(20).Count(g => g.ChampionId == id),skills.GetValueOrDefault(id)?.ChampionLevel ?? 0,
-                !unavailable.Contains(id),string.Join(" / ",roles),choices.FirstOrDefault(c => c.id == id).row);
+                !unavailable.Contains(id),string.Join(" / ",roles),choices.FirstOrDefault(c => c.id == id).row)
+            {
+                HasMastery = skills.ContainsKey(id),
+                Blocked = state.Bans.Contains(id) ? "已禁用" : state.Enemies.Contains(id) ? "对方已亮" :
+                    state.Allies.Contains(id) ? "队友已亮" : ""
+            };
         }).ToArray();
         DraftPair[] Matrix(IEnumerable<Matchup> matches) => matches.Where(d => !unavailable.Contains(d.Pick))
             .GroupBy(d => (d.Pick,d.Opponent,d.Duo))
@@ -298,7 +317,8 @@ internal static class Draft
         var teammates = Matrix(pairings);
         var names = pool.Concat(rivals.Select(r => r.Other)).Concat(teammates.Select(t => t.Other))
             .Distinct().ToDictionary(id => id,Name);
-        var detail = new DraftDetail(roster,rivals,teammates,names,replay,opponents,options.Strategy);
+        var detail = new DraftDetail(roster,rivals,teammates,names,replay,opponents,options.Strategy)
+            { Threats = threats, DuelRule = duelRule };
         string advice = friends.Length == 0 ? "等待选人，英雄特征将随预选更新" :
             them["开团"] >= 2 && us["保护"] == 0 ? "对方有多名开团英雄，优先确认后排保护" :
             us["物理"] >= 2 && us["魔法"] == 0 ? "我方物理输出较集中，考虑补充魔法伤害" :

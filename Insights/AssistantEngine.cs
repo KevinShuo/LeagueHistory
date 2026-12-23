@@ -25,7 +25,7 @@ public sealed record AnalysisSettings(bool Local = false, string Model = "deepse
         body["model"]=Model;
         body["max_tokens"]=512;
         var instruction=body.SelectToken("messages[0].content")!;
-        instruction.Replace(instruction.ToString()+" 还可设置 tool，取值仅为 losses（筛选值得回看的失利）、lane（对线对照）、trend（变化）。本机会在当前样本执行，不生成对局编号或额外文字。");
+        instruction.Replace(instruction.ToString()+" 还可设置 tool，取值仅为 losses（筛选值得回看的失利）、lane（对线对照）、trend（变化）、phases（本地死亡时段）、training（计划执行情况）。本机会在当前样本执行，不生成对局编号或额外文字。");
         return body.ToString(Formatting.Indented);
     }
 }

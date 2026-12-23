@@ -17,6 +17,7 @@ internal sealed partial class JournalView : System.Windows.Controls.UserControl
     private bool? previousTheme;
     private int assetCount;
     private int offset;
+    private Dictionary<(DateTime Day,int Queue),string>? dailyRanks;
     private const int CountPerPage=100;
     private readonly List<long> pinned=[];
     private Game? currentTab;
@@ -56,8 +57,8 @@ internal sealed partial class JournalView : System.Windows.Controls.UserControl
         assetCount = available;
         previousTheme = owner.NightMode;
         profile = current;
+        if (changed || !ReferenceEquals(data.Ranks,next.Ranks)) dailyRanks = null;
         data = current == null ? ArchiveData.Empty : next;
-        var dark = owner.NightMode;
         AnalysisTheme.Apply(this,owner);
         if (!rebuild) return;
         if (changed) pinned.Clear();
@@ -68,6 +69,7 @@ internal sealed partial class JournalView : System.Windows.Controls.UserControl
     internal void Release()
     {
         Rows.ItemsSource=null;
+        dailyRanks=null;
         previousTheme=null;
         Excerpt.Text="";
         Sheets.Children.Clear();
@@ -131,7 +133,8 @@ internal sealed partial class JournalView : System.Windows.Controls.UserControl
         if (Rows == null) return;
         bool recent=Filter.Text.Trim()=="最近20场";
         var terms = (recent ? "":Filter.Text).Split(' ',StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        var ranks = data.Ranks.GroupBy(r => (r.At.Date,r.Queue)).ToDictionary(g => g.Key,g => g.Last().Label);
+        var ranks = dailyRanks ??= data.Ranks.GroupBy(r => (r.At.Date,r.Queue))
+            .ToDictionary(g => g.Key,g => g.MaxBy(r => r.At)!.Label);
         var records = new List<Entry>();
         int count=0,wins=0;
         offset=start;

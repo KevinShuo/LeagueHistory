@@ -16,6 +16,7 @@ internal static class OverlayChecks
     internal static void Run()
     {
         CheckComparison();
+        ThreatChecks();
         CheckCards();
         var area = new Rectangle(-1600,0,1600,900);
         var legacy = new Layout(X:-1500,Y:100,Width:920,Height:300,Across:true);
@@ -220,6 +221,77 @@ internal static class OverlayChecks
             player.HeroIcons.Dispose();
         }
         return rows;
+    }
+
+    private static void ThreatChecks()
+    {
+        var rows = ComparisonRows();
+        var report = OverlayThreat.Read(rows);
+        Check(report.Profiles.Length == 10 && report.Profiles.Count(p => p.Ally) == 5,"画像按双方阵营保留十个位置");
+        var mine = report.Profiles.Single(p => p.Side == "我");
+        Check(mine.Portrait?.Count == 10 && mine.HeroGames == 7,"本局英雄按同队列同分路单独计数");
+        Check(mine.Trend == 0 && mine.Change == "0","十场表现相同显示零变化");
+        Check(mine.Pool.Contains("安妮 7 场") && mine.Pool.Contains("阿狸 3 场"),"英雄池同路出场次数可复核");
+        Check(mine.Explanation.Contains("15 分钟经济差") && mine.Explanation.Contains("420"),"画像可查看原始指标和换算依据");
+        Check(report.Lanes.Select(l => l.Lane).SequenceEqual(DraftPreset.Lanes),"五路按固定顺序排列");
+        var mid = report.Lanes[2];
+        Check(mid.Ally?.Player.Hero == "安妮" && mid.Enemy?.Player.Hero == "拉克丝","中路配对依据本局位置");
+        Check(mid.Gap >= 15 && mid.State.StartsWith("关注") && mid.Response != "—","对方突出指标触发针对性提醒");
+        Check(report.Threats.Any(t => t.Threat == "开团" && t.Allies.Contains("璐璐")),"从实战双方已选英雄定位开团和保护");
+        Check(report.Threats.All(t => !t.Enemies.Contains("阿狸")),"历史常用英雄不作为本局威胁");
+        var data = mine.Player;
+        OverlayProfile Read(List<Game> games) => OverlayProfile.Read(true,data with { RecentGames=games },null);
+        var samples = data.RecentGames.Where(g => g.Role == "中路").ToArray();
+        Check(Read([..samples.Take(9)]).Trend == null,"九场不足两组不显示趋势");
+        Check(Read([..samples,samples[1],samples[0] with {Id=0}]).Portrait?.Count == 10,"画像忽略重复局和缺失编号");
+        Check(Read([..samples.Take(4)]).Portrait!.Axes.All(a => a.Score == null),"四场不推算任何维度");
+        var sparse = Read(samples.Select((g,i) => i < 4 ? g : g with { GoldDiffAt15=null }).ToList());
+        Check(sparse.Portrait!.Axes[0] is { Count:4,Score:null } && sparse.Portrait.Axes[1].Score != null,
+            "单一维度指标不足不影响其他维度");
+        Check(Read(samples.Select(g => g with {Seconds=899}).ToList()).Portrait!.Axes[0].Count == 0,
+            "十五分钟前结束不纳入对线经济");
+        var shaped = samples.Select((g,i) => i < 5 ? g with { Kills=0,Assists=0,Deaths=12 } : g).ToList();
+        shaped.Reverse();
+        Check(Read(shaped).Trend < 0,"近五场变化按开局时间排序");
+        Check(OverlayProfile.Read(true,data with { Lane="未知" },null).Portrait == null,"未知分路不采用常用位置");
+        Check(OverlayProfile.Read(true,data with { Queue=0 },null).Portrait == null,"未知队列不采用常玩模式");
+        OverlayLane With(OverlayData player) => OverlayLane.Read("中路",[mine,OverlayProfile.Read(false,player,null)]);
+        var rival = mid.Enemy!.Player;
+        Check(With(rival with { Queue=440 }).State=="模式待确认","队列冲突无法比较");
+        Check(With(rival with { Id=data.Id }).State=="身份冲突","同一玩家不能与自己比较");
+        Check(With(rival with { RecentGames=[] }).Gap == null,"无敌方样本不报告分差");
+        Check(With(rival with { RecentGames=data.RecentGames }).State=="未达提示线","指标相同不制造威胁");
+        Check(OverlayThreat.Read([..rows,rows[9]]).Lanes[2].State=="分路冲突","对方分路重复时清空对位");
+        Check(OverlayThreat.Read([rows[1]]).Profiles.Length==0,"无阵营标题不臆测阵营");
+        Check(OverlayThreat.Read([]).Threats.Length==0,"对局为空时清除阵容威胁");
+
+        using var panel = new OverlayIntelWindow(false,new(0,0,1450,950),() => null)
+            { StartPosition=FormStartPosition.Manual,Location=new(-32000,-32000) };
+        panel.Show();
+        panel.Present(rows,ArchiveData.Empty,[],null);
+        var button=panel.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<FlowLayoutPanel>()
+            .Single().Controls.OfType<Button>().Single(b => b.Text=="十人画像与威胁");
+        button.PerformClick();
+        var view=panel.OwnedForms.OfType<OverlayThreatWindow>().Single();
+        view.Location=new(-32000,-32000);
+        Application.DoEvents();
+        var tabs=view.Controls.OfType<TabControl>().Single();
+        var roster=tabs.SelectedTab!.Controls.OfType<ListView>().Single();
+        Check(roster.Items.Count==10 && roster.SelectedItems[0].Text=="我","赛前情报直接打开十人画像并定位本人");
+        roster.Items[9].Selected=true;
+        panel.Present(rows,ArchiveData.Empty,[],null);
+        Check(roster.Items[9].Selected,"实时更新保留正在查看的已知玩家");
+        button.PerformClick();
+        Check(panel.OwnedForms.OfType<OverlayThreatWindow>().Count()==1,"重复进入复用同一窗口");
+        DevelopmentChecks.Capture(view,"overlay-profiles");
+        tabs.SelectedIndex=1;
+        Application.DoEvents();
+        var grids=tabs.SelectedTab!.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<ListView>().ToArray();
+        Check(grids[0].Items.Count==5 && grids[1].Items.Count>0,"威胁页分别展示五路和阵容来源");
+        DevelopmentChecks.Capture(view,"overlay-threats");
+        panel.Present([],ArchiveData.Empty,[],null);
+        Check(roster.Items.Count==0 && grids[1].Items.Count==0 && grids[0].Items[2].SubItems[2].Text=="—",
+            "离开对局立即清空画像、分路英雄和阵容来源");
     }
 
     private static void CheckComparison()

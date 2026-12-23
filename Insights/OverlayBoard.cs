@@ -13,6 +13,7 @@ internal sealed class OverlayBoard : Form
     private readonly Label feedback = new();
     private string[] devices = [];
     private bool syncing;
+    private List<BattleRow> currentRows = [];
     private int D(int n) => LogicalToDeviceUnits(n);
 
     internal OverlayBoard(bool dark,OverlayBoardStyle? saved,Screen home)
@@ -63,6 +64,11 @@ internal sealed class OverlayBoard : Form
         Save.FlatAppearance.BorderColor=Studio.Line(dark);
         Save.Cursor=Cursors.Hand;
         toolbar.Controls.Add(Save);
+        var threats = new Button { Text="十人画像与威胁",AutoSize=true,FlatStyle=FlatStyle.Flat,
+            ForeColor=Studio.Accent(dark),Cursor=Cursors.Hand };
+        threats.FlatAppearance.BorderColor=Studio.Line(dark);
+        threats.Click += (_,_) => OverlayThreatWindow.Open(this,dark,currentRows);
+        toolbar.Controls.Add(threats);
         feedback.Text="拖动中线调整布局";
         feedback.ForeColor=Studio.Muted(dark);
         feedback.Margin=new Padding(D(10),D(8),0,0);
@@ -133,6 +139,8 @@ internal sealed class OverlayBoard : Form
 
     internal void Present(List<BattleRow> rows)
     {
+        currentRows = rows;
+        foreach (var view in OwnedForms.OfType<OverlayThreatWindow>()) view.Present(rows);
         var data=OverlayComparison.Read(rows);
         Columns.Panel1.AccessibleDescription = data.Rival == null ? "对位待确认" :
             $"{data.Mine?.Player.Hero} 与 {data.Rival.Player.Hero} 六维对比";

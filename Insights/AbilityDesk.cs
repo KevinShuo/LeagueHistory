@@ -76,6 +76,30 @@ internal sealed class AbilityDesk : Form
         List(champion,[new Option(0,"全部英雄"),..heroes],126);
         List(compare,[new Option(0,"对照 · 上期"),..heroes.Select(h=>new Option(h.Id,"对照 · "+h.Label)),
             ..new[]{"上路","打野","中路","下路","辅助"}.Select((s,i)=>new Option(-i-1,"对照 · "+s))],160);
+        var radar=Review.ActionButton(tools,"长期能力雷达");
+        radar.Name="OpenAbilityRadar";
+        radar.Click+=async (_,_)=>
+        {
+            int q=((Option)queue.SelectedItem!).Id,h=((Option)champion.SelectedItem!).Id;
+            string role=lane.SelectedIndex==0?"":lane.Text;
+            string scope=$"全部历史 · {queue.Text} · {lane.Text} · {champion.Text}";
+            radar.Enabled=false;
+            try
+            {
+                var history=await Task.Run(()=>AbilityHistory.Build(games.Where(g=>(q==0||g.Queue==q) &&
+                    (h==0||g.ChampionId==h) && (role==""||g.Role==role)),seasons,DateTime.Now));
+                if(IsDisposed || Disposing)return;
+                using var window=new AbilityRadar(history,host.NightMode,scope,
+                    (owner,g)=>Review.Show(host,g,games,host.Live(profile),archive,profile,owner));
+                window.ShowDialog(this);
+            }
+            catch(Exception ex)
+            {
+                Infrastructure.AppEvents.Failed("ability.history",ex);
+                if(!IsDisposed)status.Text="无法读取长期能力数据，请检查本地档案。";
+            }
+            finally { if(!IsDisposed) radar.Enabled=true; }
+        };
         grid.SelectedIndexChanged+=(_,_)=>ShowMetric();
         chart.Paint+=(_,e)=>DrawCurve(e.Graphics);
         evidence.DoubleClick+=(_,_)=>

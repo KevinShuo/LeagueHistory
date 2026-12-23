@@ -25,16 +25,15 @@
  </UserControl.Resources>
  <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Margin="24,18" MaxWidth="1400">
-   <DockPanel Margin="0,0,0,14">
-    <Button DockPanel.Dock="Right" Click="History" Content="会话记录" Margin="8,0,0,0"/>
-    <Button DockPanel.Dock="Right" Click="SaveConversation" Content="保存对话" Margin="8,0,0,0"/>
-    <Button DockPanel.Dock="Right" Click="NewConversation" Content="新对话" Margin="8,0,0,0"/>
-    <Button DockPanel.Dock="Right" x:Name="Density" Click="ChangeDensity" VerticalAlignment="Center"/>
-    <StackPanel>
-     <TextBlock Text="战绩助手" FontWeight="Bold" FontSize="23"/>
-     <TextBlock x:Name="Scope" Style="{StaticResource NoteText}"/>
-    </StackPanel>
-   </DockPanel>
+   <WrapPanel Margin="0,0,0,5">
+    <TextBlock Text="战绩助手" FontWeight="Bold" FontSize="23" Margin="0,0,22,4"/>
+    <Button x:Name="Density" Click="ChangeDensity" Margin="0,0,8,4"/>
+    <Button Click="NewConversation" Content="新对话" Margin="0,0,8,4"/>
+    <Button Click="SaveConversation" Content="保存对话" Margin="0,0,8,4"/>
+    <Button Click="History" Content="会话记录" Margin="0,0,8,4"/>
+    <Button x:Name="Memory" Click="OpenMemories" Content="教练记忆" Margin="0,0,0,4"/>
+   </WrapPanel>
+   <TextBlock x:Name="Scope" Style="{StaticResource NoteText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
    <DockPanel Margin="0,0,0,9">
     <Button DockPanel.Dock="Right" Content="重置" Click="Reset" Margin="8,0,0,0"/>
     <Button DockPanel.Dock="Right" x:Name="Ask" Content="本地查询" Click="Submit" Margin="8,0,0,0"/>
@@ -42,7 +41,7 @@
       BorderThickness="1" BorderBrush="{DynamicResource LineBrush}">
      <Grid>
       <TextBlock x:Name="Prompt" Foreground="{DynamicResource DimBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-       Text="试试「最近 30 场有哪些退步」或「打野和中路哪个表现更好」"/>
+        Text="试试「复盘昨天输掉的三场」「死亡集中在哪个阶段」或「上周训练效果」"/>
       <TextBox x:Name="Question" AutomationProperties.Name="战绩问题" KeyDown="Enter" MaxLength="180"
        TextChanged="Typing" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource InkBrush}"
        CaretBrush="{DynamicResource AccentBrush}" VerticalContentAlignment="Center"/>
@@ -95,6 +94,7 @@
      <TextBlock x:Name="Suggestion" TextWrapping="Wrap" LineHeight="22"/>
      <WrapPanel Margin="0,10,0,0">
       <Button x:Name="Adopt" Click="SavePlan" Content="采纳七天计划" Margin="0,0,8,0"/>
+      <Button x:Name="Checkpoint" Click="SaveMemory" Content="记住基线" Margin="0,0,8,0" ToolTip="按上方模式、分路、英雄与指标记住最近 3 至 20 场有效样本"/>
       <Button x:Name="Analyze" Click="AskAi" Content="预览 AI 请求" Margin="0,0,8,0"/>
       <Button Click="Configure" Content="模型与用量" Margin="0,0,8,0"/>
       <Button Click="Calendar" Content="私人教练"/>

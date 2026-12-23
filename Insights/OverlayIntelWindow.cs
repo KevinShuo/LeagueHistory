@@ -19,6 +19,7 @@ internal sealed class OverlayIntelWindow : Form
     private ArchiveData archive = ArchiveData.Empty;
     private CancellationTokenSource? loading;
     private bool filling;
+    private List<BattleRow> current = [];
     private int D(int size) => LogicalToDeviceUnits(size);
 
     internal OverlayIntelWindow(bool dark,Rectangle screen,Func<HttpClient?> client)
@@ -57,6 +58,7 @@ internal sealed class OverlayIntelWindow : Form
             toolbar.Controls.Add(b);
         }
         Button(new(),"对位雷达 / 副屏",() => OpenBoard?.Invoke());
+        Button(new(),"十人画像与威胁",() => OverlayThreatWindow.Open(this,dark,current));
         Button(CycleLayout,"下一布局",() => ChangeLayout?.Invoke(false));
         Button(new(),"调整与预览",() => ChangeLayout?.Invoke(true));
         Button(new(),"刷新情报",() => Reload());
@@ -145,6 +147,8 @@ internal sealed class OverlayIntelWindow : Form
     internal void Present(List<BattleRow> rows,ArchiveData data,List<Champion> champions,string? account,int hero = 0,string? player = null)
     {
         archive = data;
+        current = rows;
+        foreach (var view in OwnedForms.OfType<OverlayThreatWindow>()) view.Present(rows);
         filling = true;
         if (player == null && hero == 0 && heroes.SelectedItem is Champion prior) hero = prior.Id;
         player ??= Selected()?.Data?.Id;

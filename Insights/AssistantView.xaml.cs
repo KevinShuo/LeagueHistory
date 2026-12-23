@@ -26,6 +26,8 @@ internal sealed partial class AssistantView : UI.UserControl
     private Goals goals = new();
     private InsightQuery query = new(InsightTopic.近期变化,30);
     private InsightReport report = new([],[],[],[],"");
+    private DateTime reportDate;
+    private int championCount;
     private CoachGroup? selected;
     private CancellationTokenSource? analysis;
     private bool updating;
@@ -56,16 +58,22 @@ internal sealed partial class AssistantView : UI.UserControl
 
     private void CancelAnalysis()
     {
-        analysis?.Cancel();
+        if (analysis == null) return;
+        analysis.Cancel();
         analysis = null;
+        Analyze.IsEnabled = selected?.CanAnalyze == true;
+        Feedback.Text = "";
     }
 
     internal void Release()
     {
+        toolVersion++;
         CancelAnalysis();
         data=ArchiveData.Empty;
         report=new([],[],[],[],"");
-        Rows.ItemsSource=null;
+        selected=null;
+        SetTool(null);
+        Plans.ItemsSource=Rows.ItemsSource=null;
         updating=true;
         Groups.ItemsSource=Heroes.ItemsSource=Metrics.ItemsSource=null;
         updating=false;
@@ -81,8 +89,13 @@ internal sealed partial class AssistantView : UI.UserControl
     {
         AnalysisTheme.Apply(this,host);
         bool reset = current?.Key != profile?.Key || current == null;
+        // Search already updated the report for the last submitted question.
+        // Repeating it on every tab change would also discard the linked games.
+        bool reuse = !reset && current == profile && ReferenceEquals(data,snapshot) &&
+            reportDate == DateTime.Today && championCount == FormMain.Globals.resLoading.Champions.Champions.Count;
         if (reset)
         {
+            memoriesWindow?.Close();
             conversation=null;
             Question.Clear();
             query = new(InsightTopic.近期变化,30);
@@ -90,18 +103,22 @@ internal sealed partial class AssistantView : UI.UserControl
         }
         profile = current;
         data = current == null ? ArchiveData.Empty : snapshot;
+        var previous = goals;
         try { goals = current == null ? new() : db.Training(current.Key); }
         catch (Exception ex) { Infrastructure.AppEvents.Failed("assistant.read",ex); goals = new(); }
-        Search(query,!reset);
+        if (!reuse || previous.CompactAnalysis != goals.CompactAnalysis) Search(query,!reset);
+        else if (analysis == null && !previous.Active.SequenceEqual(goals.Active)) Suggest();
         DisplayPlans();
     }
 
     private void DisplayPlans()
     {
         var now = DateTime.Now;
-        Plans.ItemsSource = goals.Active.Select(p => new PlanCard(p,p.Describe(data.Games,now),p.Practice,
+        var cards = goals.Active.Select(p => new PlanCard(p,p.Describe(data.Games,now),p.Practice,
             p.Next(data.Games,now) == null ? W.Visibility.Collapsed : W.Visibility.Visible)).ToArray();
+        if (Plans.ItemsSource is not PlanCard[] shown || !shown.SequenceEqual(cards)) Plans.ItemsSource = cards;
         Density.IsEnabled = profile != null;
+        Memory.IsEnabled = profile != null;
         Density.Content = goals.CompactAnalysis ? "展开布局" : "紧凑布局";
     }
 
@@ -134,8 +151,7 @@ internal sealed partial class AssistantView : UI.UserControl
         Search(next);
         if(profile is not null)
         {
-            RunTool(input,report);
-            Remember(input,Detail.Text+"\n"+ToolText.Text);
+            _ = RunTool(input,report,true);
         }
         Question.SelectAll();
     }
@@ -151,19 +167,24 @@ internal sealed partial class AssistantView : UI.UserControl
 
     private void Search(InsightQuery next, bool retainSelection = false)
     {
+        toolVersion++;
         var previous = retainSelection ? selected : null;
         var heroSelection = Heroes.SelectedItem;
         var metric = Metrics.SelectedItem;
         CancelAnalysis();
         SetTool(null);
         query = next;
-        report = InsightQuery.Answer(data,query,DateTime.Today);
+        reportDate = DateTime.Today;
+        championCount = FormMain.Globals.resLoading.Champions.Champions.Count;
+        report = InsightQuery.Answer(data,query,reportDate);
         foreach (UI.Button button in Topics.Children)
             button.SetResourceReference(BorderBrushProperty,Equals(button.Tag,query.Topic) ? "AccentBrush" : "LineBrush");
-        var period = next.Days switch { -2=>"本月至今 / 上月",-3=>"上月 / 前月",-1 => "本周",0 => $"最近 {next.Count} 场", _ => $"近 {next.Days} 天" };
+        var period = next.Days switch { -5=>"上周",-4=>"昨天",-2=>"本月至今 / 上月",-3=>"上月 / 前月",-1 => "本周",0 => $"最近 {next.Count} 场", _ => $"近 {next.Days} 天" };
+        if (next.Limit > 0) period += $"最近 {next.Limit} 场";
+        if (next.Won is bool won) period += won ? " · 仅胜局" : " · 仅败局";
         var hero = data.Games.FirstOrDefault(g => next.Hero > 0 && g.ChampionId == next.Hero);
         var filter = string.Join(" · ",new[] { period, next.EffectiveQueue == 0 ? "全部模式" : next.EffectiveQueue==-1 ? "单双 / 灵活排位" : Models.GameMod.GetModeName(next.EffectiveQueue),
-            next.Role.Length == 0 ? "全部位置" : next.Role,hero == null ? "全部英雄" : HeroName(hero) });
+            next.Role.Length == 0 ? "全部位置" : next.Role,hero == null ? next.Hero>0 ? $"英雄 #{next.Hero}" : "全部英雄" : HeroName(hero) });
         Scope.Text = $"{profile?.Label ?? "未选择档案"}    /    {filter}" + (next.MinSamples>0 ? $" · 本期英雄至少 {next.MinSamples} 场" : "");
         Status.Text = profile == null ? "请在数据中心选择本地账号，或登录客户端。" :
             "追问沿用上次范围，重置可清除条件。问题只在本地解析，联网分析需单独确认。";
@@ -242,6 +263,7 @@ internal sealed partial class AssistantView : UI.UserControl
              $"未来七天    {plan.Objective}    ·    满 3 场评估\n{plan.Practice}";
         Feedback.Text = plan != null && Training.HasSevenDays(goals,plan) ? "再次采纳将替换同范围计划。" : "";
         Adopt.IsEnabled = profile != null && plan != null;
+        Checkpoint.IsEnabled = profile != null && plan is { Samples: >= 3 } && !data.Partial;
         Analyze.IsEnabled = selected?.CanAnalyze == true;
     }
 
@@ -329,14 +351,15 @@ internal sealed partial class AssistantView : UI.UserControl
             Suggest();
             Suggestion.Text = answer.Text + (Proposal() is { } plan ? $"\n未来七天    {plan.Objective}" : "");
             string? tool=Newtonsoft.Json.Linq.JObject.Parse(reply.Content)["tool"]?.ToString();
-            if(tool is "losses" or "lane" or "trend")
+            if(tool is "losses" or "lane" or "trend" or "phases" or "training")
             {
                 int hero=(Heroes.SelectedItem as Hero)?.Id??0;
                 var scope=query with {Queue=group.Queue,Role=group.Role,Hero=hero,Topic=InsightTopic.近期变化};
                 Game[] SelectedGames(Game[] rows)=>rows.Where(g=>g.Queue==scope.Queue && g.Role==scope.Role &&
                     (hero==0 || g.ChampionId==hero)).ToArray();
-                RunTool(tool,report with {Games=SelectedGames(report.Games),Previous=SelectedGames(report.Previous),
-                    Detail=string.Join("\n",group.Metrics.Select(m=>m.Describe()))});
+                if (!await RunTool(tool,report with {Games=SelectedGames(report.Games),Previous=SelectedGames(report.Previous),
+                    Groups=[group],Detail=string.Join("\n",group.Metrics.Select(m=>m.Describe()))}) ||
+                    !ReferenceEquals(group,selected) || profile!=account) return;
             }
             Remember("AI · "+group,Suggestion.Text+"\n"+ToolText.Text);
             Feedback.Text = $"点击采纳后生效。累计  {reply.Total}";

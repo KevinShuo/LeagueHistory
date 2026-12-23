@@ -11,7 +11,8 @@ internal sealed record PreferenceTransfer(
     string Format, int Version, string Theme, string AccentColor, int ArtworkBrightness, int ReadingScale,
     bool EnableMotion, bool CompactRail, string HomeModules, string[] HomeCards, string SearchShortcut,
     bool FilterByGameMode, int CardMatchHistoryCount, string HotkeyChampSelect, string HotkeyMyTeam,
-    string HotkeyFullTeam, string HotkeyChatShow, string HotkeyChatHide, string HotkeyChatCalibrate)
+    string HotkeyFullTeam, string HotkeyChatShow, string HotkeyChatHide, string HotkeyChatCalibrate,
+    int RecentWidthPercent = 61)
 {
     private const string DocumentType = "LeagueHistory.Preferences";
     private static readonly JsonSerializerOptions Options = new()
@@ -25,7 +26,7 @@ internal sealed record PreferenceTransfer(
         DocumentType, 1, c.Theme, c.AccentColor, c.ArtworkBrightness, c.ReadingScale,
         c.EnableMotion, c.CompactRail, c.HomeModules, c.HomeCards, c.SearchShortcut,
         c.FilterByGameMode, c.CardMatchHistoryCount, c.HotkeyChampSelect, c.HotkeyMyTeam,
-        c.HotkeyFullTeam, c.HotkeyChatShow, c.HotkeyChatHide, c.HotkeyChatCalibrate);
+        c.HotkeyFullTeam, c.HotkeyChatShow, c.HotkeyChatHide, c.HotkeyChatCalibrate,c.RecentWidthPercent);
 
     private static bool ValidKey(string? text)
     {
@@ -44,7 +45,7 @@ internal sealed record PreferenceTransfer(
         if (Format != DocumentType || Version != 1)
             throw new InvalidDataException("请选择联盟视界便携偏好 v1 文件。");
         if (Theme is not ("系统" or "深色" or "浅色") || !ThemeDrawing.Palettes.Contains(AccentColor) ||
-            ArtworkBrightness is < 0 or > 100 || ReadingScale is < 90 or > 115 ||
+            ArtworkBrightness is < 0 or > 100 || ReadingScale is < 90 or > 115 || RecentWidthPercent is < 45 or > 70 ||
             CardMatchHistoryCount is not (10 or 20 or 30 or 50))
             throw new InvalidDataException("主题、阅读尺寸、亮度或战绩场数超出可选范围。");
         if (HomeModules is not { Length: <= 32 } || string.Join(",", FormMain.ModulesFor(HomeModules)) != HomeModules ||
@@ -100,6 +101,7 @@ internal sealed record PreferenceTransfer(
         config.CompactRail = CompactRail;
         config.HomeModules = HomeModules;
         config.HomeCards = HomeCards;
+        config.RecentWidthPercent = RecentWidthPercent;
         config.SearchShortcut = SearchShortcut;
         config.FilterByGameMode = FilterByGameMode;
         config.CardMatchHistoryCount = CardMatchHistoryCount;
@@ -158,6 +160,7 @@ internal sealed record PreferenceTransfer(
         Diff("切换动画", State(c.EnableMotion), State(EnableMotion));
         Diff("折叠导航", State(c.CompactRail), State(CompactRail));
         Diff("首页模块", Modules(c.HomeModules), Modules(HomeModules));
+        Diff("近期对局栏宽", $"{c.RecentWidthPercent}%", $"{RecentWidthPercent}%");
         Diff("指标卡片", Cards(c.HomeCards), Cards(HomeCards));
         Diff("仅查当前模式", State(c.FilterByGameMode), State(FilterByGameMode));
         Diff("近期战绩场数", c.CardMatchHistoryCount.ToString(), CardMatchHistoryCount.ToString());

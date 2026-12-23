@@ -11,13 +11,20 @@ internal sealed record ArchiveDelta(List<Game> Games, List<RankPoint>? Ranks)
     internal ArchiveData Apply(ArchiveData current)
     {
         if (Games.Count == 0) return Ranks == null ? current : current with { Ranks=Ranks };
-        var ids = Games.Select(g => g.Id).ToHashSet();
-        var merged = current.Games.Where(g => !ids.Contains(g.Id)).ToList();
-        foreach (var game in Games)
+        // Both the live snapshot and a completed background load are newest first.
+        // Sorting only the delta avoids shifting the whole archive for each arrival.
+        var byId = new Dictionary<long,Game>();
+        foreach (var row in Games) byId[row.Id] = row;
+        var pending = byId.Values.Order(GameOrder).ToArray();
+        var merged = new List<Game>(current.Games.Count + pending.Length);
+        int i = 0;
+        foreach (var row in current.Games)
         {
-            int index = merged.BinarySearch(game,GameOrder);
-            merged.Insert(index >= 0 ? index : ~index,game);
+            if (byId.ContainsKey(row.Id)) continue;
+            while (i < pending.Length && GameOrder.Compare(pending[i],row) < 0) merged.Add(pending[i++]);
+            merged.Add(row);
         }
+        while (i < pending.Length) merged.Add(pending[i++]);
         return current with { Games=merged, Ranks=Ranks ?? current.Ranks };
     }
 
@@ -162,6 +169,7 @@ internal sealed partial class Archive
             "collection" => id.Length==0 && item.ToObject<ChampionSkin.CollectionPlans>() != null,
             "rank" => item.ToObject<RankPoint>() != null,
             "conversation" => item.ToObject<Conversation>() is { Valid:true } chat && chat.Id.ToString("N")==id,
+            "checkpoint" => item.ToObject<CoachMemory>() is { Valid:true } memory && memory.Id.ToString("N")==id,
             "seasons" => item.ToObject<SeasonMark[]>() != null,
             "timeline" => item["Match"]?.Value<string>("Owner")==puuid && item["Match"]?.Value<long>("Id").ToString()==id &&
                 item.ToObject<Timeline>() is { } timeline && timeline.ValidCache(),

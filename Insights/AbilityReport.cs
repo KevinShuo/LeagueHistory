@@ -15,10 +15,10 @@ internal sealed record AbilityReport(AbilityValue[] Metrics)
     {
         var metrics=new List<AbilityValue>();
         var all=before.Concat(current).DistinctBy(g=>g.Id).OrderBy(g=>g.At).TakeLast(200).ToArray();
-        TimelineFrame? Lane(Game g)=>g.Seconds>=900 && timelines.TryGetValue(g.Id,out var line) ?
+        TimelineFrame? Lane(Game g)=>g.Seconds>=900 && timelines.TryGetValue(g.Id,out var line) && line.Matches(g) ?
             line.Frames.FirstOrDefault(f=>f.Time==900 && f.Opponent!=null) : null;
-        IEnumerable<Moment> Events(Game g,MomentKind kind)=>timelines.TryGetValue(g.Id,out var line) ?
-            line.Events.Where(e=>e.Kind==kind) : [];
+        IEnumerable<Moment> Events(Game g,MomentKind kind)=>timelines.TryGetValue(g.Id,out var line) && line.Matches(g) ?
+            line.Events.Where(e=>e.Kind==kind && e.Time<=g.Seconds) : [];
         double? Participation(Game g,MomentKind kind)
         {
             var known=Events(g,kind).Where(m=>m.Involved.HasValue && (kind!=MomentKind.目标 || m.AlliedObjective==true)).ToArray();
@@ -37,9 +37,9 @@ internal sealed record AbilityReport(AbilityValue[] Metrics)
             var prior=Values(before);
             var curve=all.Chunk(10).Select(group=>Measure(Values(group))).ToArray();
             metrics.Add(new(area,name,unit,lower,Measure(first),first.Length,Measure(prior),prior.Length,
-                current.Where(g=>read(g).HasValue).Select(g=>g.Id).ToArray(),curve));
+                current.Where(g=>read(g) is double x && double.IsFinite(x)).Select(g=>g.Id).ToArray(),curve));
         }
-        Add("对线","15分钟经济差",g=>g.GoldDiffAt15??Lane(g)?.GoldLead);
+        Add("对线","15分钟经济差",g=>g.Seconds>=900 ? g.GoldDiffAt15??Lane(g)?.GoldLead : null);
         Add("对线","15分钟补刀差",g=>Lane(g)?.CsLead);
         Add("对线","15分钟经验差",g=>Lane(g)?.XpLead);
         Add("生存","每30分钟死亡",g=>Coach.Read(CoachStat.每30分钟死亡,g),"次",true);

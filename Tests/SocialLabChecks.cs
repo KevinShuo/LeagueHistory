@@ -41,6 +41,7 @@ internal static class SocialLabChecks
         Check(first.Names.SequenceEqual(["新昵称","旧昵称"]) && first.Allies == 4 && first.Enemies == 1 &&
             report.People.Count(p => p.Note.Name == "同名") == 4 && report.People.All(p => p.Note.Id != "HIDDEN_1"),
             "改名按身份追踪，敌友按场次统计，排除隐名且不合并同名");
+        Chemistry(duo,partner);
         using (var window = new SocialLabWindow(false,new Rectangle(0,0,1200,800),"档案 A"))
         {
             window.StartPosition = FormStartPosition.Manual;
@@ -80,5 +81,70 @@ internal static class SocialLabChecks
             Check(db.Load(p.Key).Notes.Count == 0,"清除全部标记后删除空备注");
         }
         finally { dir.Delete(true); }
+    }
+
+    private static void Chemistry(Game source,Peer partner)
+    {
+        partner = partner with { ChampionId=145,Role="下路" };
+        var start = source with { Role="辅助",ChampionId=89,Peers=[partner],Deaths=1 };
+        var rows = Enumerable.Range(0,10).Select(i => start with { Id=100+i,At=start.At.AddDays(i),
+            Kills=i<5 ? 1:3,Win=i>=4 }).ToArray();
+        SocialLab.Report Analyze(IEnumerable<Game> games) => SocialLab.Analyze(ArchiveData.Empty with { Games=games.ToList() });
+        SocialLab.Person Contact(IEnumerable<Game> games) => Analyze(games).People.Single(p => p.Note.Id==partner.Id);
+        var report = Analyze(rows.Reverse().Append(rows[0]));
+        var person = report.People.Single();
+        var study = SocialLab.Chemistry.Measure(person,report.Through);
+        Check(study.Total.Count == 10 && study.Total.Wins == 6,"长期默契按对局编号去重且胜负按本人");
+        Check(study.Recent.Games.Select(g=>g.Id).SequenceEqual([109L,108L,107L,106L,105L]),"近期双排按时间倒排最近五场");
+        Check(study.Prior.Count == 5 && study.Prior.Wins == 1 && !study.Recent.Games.Intersect(study.Prior.Games).Any(),
+            "默契前五场与最近五场不重叠");
+        Check(study.Recent.Change(study.Prior).Contains("+80") && study.Recent.Kda-study.Prior.Kda == 2,
+            "默契变化区分胜率百分点与个人 KDA");
+        var shortStudy = SocialLab.Chemistry.Measure(Contact(rows.Skip(1)),report.Through);
+        Check(shortStudy.Recent.Change(shortStudy.Prior).Contains("满 5 场"),"九场双排不足两组时不输出趋势");
+        Check(person.Suggestions.Single() is { Wins:6,Days:10 },"跨日确认双排过半胜率推荐组合");
+        Check(Contact(rows.TakeLast(4)).Suggestions.Length == 0,"四场全胜不推荐");
+        Check(Contact(rows.TakeLast(5)).Suggestions.Length == 1,"跨日五场达到推荐门槛");
+        Check(Contact(rows.Select(g=>g with { At=start.At })).Suggestions.Length == 0,"同一天集中游戏不推荐");
+        Check(Contact(rows.Select(g=>g with { Win=g.Id>=105 })).Suggestions.Length == 0,"半数获胜不标为优势组合");
+        Check(Contact(rows.Select(g=>g with { ChampionId=0 })).Suggestions.Length == 0,"只有英雄文本不能构建推荐");
+        Check(Contact(rows.Select(g=>g with { Peers=[partner with { Role="未知" }] })).Suggestions.Length == 0,
+            "搭档位置未知不推荐");
+        Check(Contact(rows.Select(g=>g with { Role="下路" })).Suggestions.Length == 0,"分路冲突不推荐组合");
+        Check(Contact(rows.TakeLast(5).Select((g,i)=>i==0 ? g with { Role="中路" } : g)).Suggestions.Length == 0,
+            "不同位置无法累积同一搭配门槛");
+        Check(Contact(rows.Select(g=>g with { Peers=[partner with { Party=null }] })).Duos.Count == 0,
+            "高频同队不构成确认双排");
+        Check(Contact(rows.Select(g=>g with { Queue=440 })).Suggestions.Length == 0,"其他模式不参与双排推荐");
+        Check(Analyze([start with { Peers=[partner,partner with { Party=false }] }]).Unknown == 1,
+            "同身份矛盾组队证据按未知处理");
+        Check(Analyze([start with { Peers=[partner,partner with { Id="HIDDEN_3" }] }]).Unknown == 1,
+            "隐藏身份冲突不推测唯一搭档");
+        Check(Analyze([start with { Peers=[partner with { Ally=false }] }]).Unknown == 1,
+            "敌方组队字段异常不作为搭档");
+        var dated = new[] { 0,29,30,59,60 }.Select(d=>start with { Id=500+d,At=start.At.AddDays(-d) });
+        var calendar = SocialLab.Chemistry.Measure(Contact(dated),start.At);
+        Check(calendar.LastMonth == 2 && calendar.PreviousMonth == 2,"两组近三十天按档案日期分界，不重复计算边界日");
+        var mixed = ArchiveData.Empty with { Games=[..rows,start with { OwnerId="other",Id=50 }] };
+        Check(SocialLab.Analyze(mixed).People.Count == 0 && SocialLab.Analyze(mixed,new("local/self","甲")).Duo.Count == 10,
+            "混合档案无目标账号不合并，已选档案排除异主记录");
+        var extra = start with { Id=76,Peers=[partner with { Ally=false,Party=null }] };
+        var solo = start with { Peers=Enumerable.Range(1,4).Select(i=>partner with { Id="p"+i,Party=false }).ToList() };
+        var data = ArchiveData.Empty with { Games=[..rows,extra,
+            ..Enumerable.Range(0,5).Select(i=>solo with { Id=200+i,Win=false }),solo with { Id=400,Role="上路" }] };
+        using var window = new SocialLabWindow(true,new Rectangle(0,0,1152,750),"本地验证") {
+            StartPosition=FormStartPosition.Manual,Location=new Point(-32000,-32000) };
+        window.Show();
+        window.Present(data);
+        Application.DoEvents();
+        Check(window.Sidebar.Text.Contains("双排默契") && window.Sidebar.Text.Contains("同英雄同分路单排（5 场）"),
+            "侧栏推荐的单排对照排除分路不符对局");
+        Check(window.History.Items.Count == 11 && window.Scope.Items.Count == 3,"人物相遇历史可筛选双排和推荐组合");
+        window.Scope.SelectedIndex = 2;
+        Check(window.History.Items.Count == 10 && window.History.Items[0].Tag is Game { Id:109 },
+            "组合筛选只保留十场可复盘双排记录");
+        window.Present(ArchiveData.Empty);
+        Check(window.History.Items.Count == 0 && !window.Scope.Enabled && !window.Sidebar.Text.Contains("卡莎"),
+            "切换空档案清除组合、可复盘证据及选中状态");
     }
 }

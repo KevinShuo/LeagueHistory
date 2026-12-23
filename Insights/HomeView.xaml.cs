@@ -1,5 +1,6 @@
 using League.Controls;
 using Newtonsoft.Json.Linq;
+using System.ComponentModel;
 using W = System.Windows;
 using Media = System.Windows.Media;
 using Imaging = System.Windows.Media.Imaging;
@@ -13,12 +14,21 @@ internal sealed record ResultRow(Game Match, bool Dark)
     public string Color => Match.Win ? Dark ? "#70D6C6" : "#067767" : Dark ? "#FF948A" : "#B43738";
     public string Result => Match.Win ? "胜利" : "失败";
     public string Stats => $"{Match.Kills} / {Match.Deaths} / {Match.Assists}";
+    public string Explanation => $"{Match.At:yyyy-MM-dd HH:mm}    {Match.Hero} · {Match.Role} · {Match.Mode}\n" +
+        $"{Result}    {Stats}    KDA {Match.Kda:0.00}    时长 {Match.Seconds/60}:{Match.Seconds%60:00}\n单击打开本局复盘";
     public string Time => Match.At.ToString(Match.At.Date == DateTime.Today ? "HH:mm" : "MM-dd");
 }
 
-internal sealed class HomeModel
+internal sealed class HomeModel : INotifyPropertyChanged
 {
-    public string Title { get; }
+    // The dashboard replaces its snapshot when matches or ranks change. Keep only
+    // the current report. Plan status and the visible page can change independently.
+    internal sealed record Scope(Profile? Profile, ArchiveData Data, DateTime Today, int Period,
+        bool Dark, bool Live, Goals Targets);
+    internal Scope Source { get; }
+    private bool career;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string Title => career ? "成长中心" : "首页概览";
     public string Context { get; }
     public string Account { get; }
     public string Rank { get; }
@@ -32,9 +42,9 @@ internal sealed class HomeModel
         var s when s.Contains("青铜") => "#D59057",
         _ => "#9BAEBE"
     };
-    public string SwitchTitle { get; }
+    public string SwitchTitle => career ? "返回首页" : "查看成长报告";
     public string Favorite { get; }
-    public string PlanSummary { get; }
+    public string PlanSummary { get; private set; } = "";
     public bool CanEdit { get; }
     public string Empty => Games.Length > 0 ? "" : "同步战绩后可在这里打开单局复盘。离线时可在数据中心选择已有档案。";
     public Overview[] Metrics { get; }
@@ -50,22 +60,27 @@ internal sealed class HomeModel
     public RankPoint[] Ranks { get; }
 
     internal static readonly string[] Cards=["今日战绩","近期胜率","场均 KDA","本周对局","参团率","分均补刀","分均视野","伤害占比"];
-    public string Focus {get;}
-    public HomeModel(Profile? p, ArchiveData data, Goals goals, bool career, bool dark, int period, bool live,string[]? cards=null)
+    internal static string[] SelectedCards(string[]? cards)
     {
-        var today = DateTime.Today;
+        var selected = (cards ?? []).Where(Cards.Contains).Distinct().Take(4).ToArray();
+        return selected.Length == 0 ? Cards[..4] : selected;
+    }
+
+    public string Focus { get; private set; } = "";
+    internal HomeModel(Scope source, string[] cards)
+    {
+        Source = source;
+        var (p, data, today, period, dark, live, goals) = source;
         var list = data.Games;
         var daily = Growth.Period(list,today,0,null);
         var weekly = Growth.Period(list,today,1,null);
-        Report = Growth.Period(list,today,period,goals.Season);
-        Title = career ? "成长中心" : "首页概览";
+        Report = period switch { 0 => daily, 1 => weekly, _ => Growth.Period(list,today,period,goals.Season) };
         Context = $"{today:yyyy.MM.dd}    /    " + (live ? "已连接客户端" : p != null ? "本地档案" : "联盟视界");
         Account = p?.Label ?? "等待连接客户端";
         if(data.Partial) Context+="    ·    正在载入完整档案";
         CanEdit = p != null;
         Rank = data.Ranks.Where(r => r.Queue == 420).MaxBy(r => r.At)?.Label ?? data.Ranks.MaxBy(r => r.At)?.Label
             ?? (p == null ? "登录英雄联盟后自动同步对局和段位" : "暂无段位记录");
-        SwitchTitle = career ? "返回首页" : "查看成长报告";
         var recent = list.Take(20).ToArray();
         var hero = recent.GroupBy(g => g.Hero).MaxBy(g => g.Count());
         Favorite = hero == null ? "按周一至周日统计，缺失项显示为 —" :
@@ -83,19 +98,40 @@ internal sealed class HomeModel
             new("本周对局",$"{weekly.Games.Length} 场",$"最高连胜  {weekly.Run(true)} 场"),
             Stat("参团率",g=>g.Participation,true),Stat("分均补刀",g=>g.CsMin),
             Stat("分均视野",g=>g.VisionMin),Stat("伤害占比",g=>g.DamageShare,true)];
-        var picks=(cards??[]).Where(Cards.Contains).Distinct().Take(4).ToArray();
-        Metrics=picks.Length==0 ? available[..4] : picks.Select(title=>available.First(m=>m.Label==title)).ToArray();
-        string latest=list.FirstOrDefault() is {} match ? Trainer.CheckGame(match,goals):"";
-        Focus=latest.Length>0 ? "上局训练    "+latest : goals.Active.FirstOrDefault(p=>p.Until>DateTime.Now) is {} plan ?
-            $"当前目标    {plan.Role}   ·   {plan.Objective}" : "从近期表现中选择一个训练重点";
+        Metrics=cards.Select(title=>available.First(m=>m.Label==title)).ToArray();
         Lines = Growth.Progress(weekly.Games,goals);
-        PlanSummary = goals.Active.FirstOrDefault()?.Describe(list,DateTime.Now) ?? "选择分路与英雄，制定本周计划  ›";
         Games = recent.Take(5).Select(g => new ResultRow(g,dark)).ToArray();
         Roles = Growth.Efficiency(Report).DefaultIfEmpty("暂无排位对局").ToArray();
-        Ranks = data.Ranks.OrderBy(r => r.At).Where(r => r.At.Date >= Report.Start && r.At.Date <= today).ToArray();
+        Ranks = data.Ranks.Where(r => r.At.Date >= Report.Start && r.At.Date <= today).OrderBy(r => r.At).ToArray();
         Peak = string.Join("     ",Ranks.GroupBy(r => r.Queue).Select(g => "区间最高  " + g.MaxBy(r => r.Points)!.Label)
             .DefaultIfEmpty("此区间暂无胜点快照"));
         Changes = string.Join("\n", Ranks.GroupBy(r => r.Queue).SelectMany(g => Growth.Changes(g).Reverse()));
+    }
+
+    internal void Refresh(bool growth, Goals goals)
+    {
+        if (career != growth)
+        {
+            career = growth;
+            PropertyChanged?.Invoke(this,new(nameof(Title)));
+            PropertyChanged?.Invoke(this,new(nameof(SwitchTitle)));
+        }
+        var list = Source.Data.Games;
+        var now = DateTime.Now;
+        string latest=list.FirstOrDefault() is {} match ? Trainer.CheckGame(match,goals):"";
+        string focus=latest.Length>0 ? "上局训练    "+latest : goals.Active.FirstOrDefault(p=>p.Until>now) is {} plan ?
+            $"当前目标    {plan.Role}   ·   {plan.Objective}" : "从近期表现中选择一个训练重点";
+        string summary = goals.Active.FirstOrDefault()?.Describe(list,now) ?? "选择分路与英雄，制定本周计划  ›";
+        if (Focus != focus)
+        {
+            Focus = focus;
+            PropertyChanged?.Invoke(this,new(nameof(Focus)));
+        }
+        if (PlanSummary != summary)
+        {
+            PlanSummary = summary;
+            PropertyChanged?.Invoke(this,new(nameof(PlanSummary)));
+        }
     }
 }
 
@@ -108,6 +144,7 @@ internal partial class HomeView : System.Windows.Controls.UserControl
     private Goals goals = new();
     private bool career;
     private int period = 1;
+    private readonly double[] scrollPositions = new double[2];
     private int art;
     private readonly Action<string> navigate;
     private HomeModel Model => (HomeModel)DataContext;
@@ -139,15 +176,27 @@ internal partial class HomeView : System.Windows.Controls.UserControl
             LayoutTransform = new Media.ScaleTransform(zoom,zoom);
         Splash.Opacity = Scene.Opacity = Math.Clamp(config.ArtworkBrightness,0,100)/100d;
         if (!config.EnableMotion) BeginAnimation(OpacityProperty,null);
-        bool changed = p?.Key != profile?.Key || career != growth;
+        bool changed = p?.Key != profile?.Key || career != growth || DataContext == null;
+        if (p?.Key != profile?.Key) Array.Clear(scrollPositions);
+        else if (career != growth && DataContext is HomeModel) scrollPositions[career ? 1 : 0] = Scroller.VerticalOffset;
+        if (!Divider.IsDragging) ApplyWidth(config.RecentWidthPercent);
         profile = p;
         career = growth;
         data = current;
         try { goals = p == null ? new() : db.Training(p.Key); }
         catch (Exception e) { goals = new(); profile = null; Infrastructure.AppEvents.Failed("goals.read",e); }
         bool dark = host.NightMode;
+        var previousAccent = Resources["Gold"];
         ThemeDrawing.ApplyResources(this, dark);
-        DataContext = new HomeModel(profile,data,goals,growth,dark,period,p != null && host.Live(p),config.HomeCards);
+        bool live = p != null && host.Live(p);
+        var targets = new Goals(goals.Games,goals.Deaths,goals.Farm,goals.Participation,goals.Season);
+        var scope = new HomeModel.Scope(profile,data,DateTime.Today,period,dark,live,targets);
+        var cards = HomeModel.SelectedCards(config.HomeCards);
+        var model = DataContext is HomeModel existing && existing.Source == scope &&
+            existing.Metrics.Select(m => m.Label).SequenceEqual(cards) ? existing : new HomeModel(scope,cards);
+        bool rebuild = !ReferenceEquals(DataContext,model);
+        model.Refresh(growth,goals);
+        if (rebuild) DataContext = model;
         var order=FormMain.ModulesFor(config.HomeModules);
         int pos=1;
         foreach (var name in order)
@@ -164,13 +213,13 @@ internal partial class HomeView : System.Windows.Controls.UserControl
         Career.Visibility = growth ? W.Visibility.Visible : W.Visibility.Collapsed;
         foreach (var b in Periods.Children.OfType<ButtonBase>().Where(b => b.Tag != null))
             b.BorderBrush = (Media.Brush)Resources[b.Tag.ToString() == period.ToString() ? "Gold" : "Line"];
-        DrawCurve(null,null);
+        if (rebuild || !ReferenceEquals(previousAccent,Resources["Gold"])) DrawCurve(null,null);
         if (changed)
         {
-            Scroller.ScrollToTop();
+            Scroller.ScrollToVerticalOffset(scrollPositions[growth ? 1 : 0]);
             Animate();
         }
-        int id = config.LocalArtwork ? -1 : p != null && host.Live(p) ? host.CurrentBackground(data) : 0;
+        int id = config.LocalArtwork ? -1 : live ? host.CurrentBackground(data) : 0;
         if (id==-1 && art!=-1)
         {
             try { Splash.Source=Decode(File.ReadAllBytes(FormMain.ArtFile)); art=-1; }
@@ -181,11 +230,52 @@ internal partial class HomeView : System.Windows.Controls.UserControl
 
     internal void Release()
     {
+        if (DataContext is HomeModel) scrollPositions[career ? 1 : 0] = Scroller.VerticalOffset;
         ResetArt();
         DataContext=null;
         data=ArchiveData.Empty;
         Curve.Children.Clear();
     }
+
+    private void ApplyWidth(int value)
+    {
+        int width = Math.Clamp(value,45,70);
+        MatchColumn.Width = new W.GridLength(width,W.GridUnitType.Star);
+        GoalColumn.Width = new W.GridLength(100-width,W.GridUnitType.Star);
+    }
+
+    private void SaveWidth(int value)
+    {
+        var config = host.GetAppConfig();
+        int previous = config.RecentWidthPercent;
+        config.RecentWidthPercent = Math.Clamp(value,45,70);
+        ApplyWidth(config.RecentWidthPercent);
+        if (previous == config.RecentWidthPercent) return;
+        try { host.SaveAppConfig(); }
+        catch (Exception ex)
+        {
+            config.RecentWidthPercent = previous;
+            ApplyWidth(previous);
+            Infrastructure.AppEvents.Failed("home.width",ex);
+            Notice.Show(host,"分栏宽度保存失败。");
+        }
+    }
+
+    private void FinishResize(object sender,W.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        double total = MatchColumn.ActualWidth + GoalColumn.ActualWidth;
+        if (e.Canceled || total <= 0) ApplyWidth(host.GetAppConfig().RecentWidthPercent);
+        else SaveWidth((int)Math.Round(MatchColumn.ActualWidth*100/total));
+    }
+
+    private void ResizeKey(object sender,W.Input.KeyEventArgs e)
+    {
+        if (e.Key is not (W.Input.Key.Left or W.Input.Key.Right)) return;
+        e.Handled = true;
+        SaveWidth(host.GetAppConfig().RecentWidthPercent + (e.Key==W.Input.Key.Left ? -1 : 1));
+    }
+
+    private void ResetWidth(object sender,W.Input.MouseButtonEventArgs e) => SaveWidth(61);
 
     internal void ResetArt() { art=int.MinValue; Splash.Source=null; }
 
@@ -284,10 +374,13 @@ internal partial class HomeView : System.Windows.Controls.UserControl
 
     private void DrawCurve(object? sender,W.SizeChangedEventArgs? e)
     {
+        const string hint = "悬停查看当日战绩，点击段位点打开对应队列的复盘。";
+        RankHint.Text = hint;
         Curve.Children.Clear();
         if (DataContext is not HomeModel model || model.Ranks.Length == 0 || Curve.ActualWidth <= 0) return;
         var min = model.Ranks.Min(r => r.Points);
         var range = Math.Max(1,model.Ranks.Max(r => r.Points)-min);
+        var days = model.Report.Games.ToLookup(g => (g.At.Date,g.Queue));
         foreach (var queue in model.Ranks.GroupBy(r => r.Queue))
         {
             var brush = queue.Key == 420 ? (Media.Brush)Resources["Gold"] : Media.Brushes.LightSeaGreen;
@@ -302,6 +395,11 @@ internal partial class HomeView : System.Windows.Controls.UserControl
                     Curve.Children.Add(new W.Shapes.Line { Stroke = brush, StrokeThickness = 2, X1 = old.X, Y1 = old.Y, X2 = x,Y2 = y });
                 var dot=new W.Shapes.Ellipse { Fill=brush,Width=10,Height=10,Margin=new W.Thickness(x-5,y-5,0,0),
                     Cursor=W.Input.Cursors.Hand,ToolTip=$"{row.At:d}  {row.Label}   ·   查看当日对局" };
+                var matches = days[(row.At.Date,row.Queue)];
+                int wins = matches.Count(g=>g.Win);
+                string summary = $"{row.At:MM-dd}    {row.Label}    ·    {wins} 胜 {matches.Count()-wins} 负    ·    单击查看原局";
+                dot.MouseEnter += (_,_) => RankHint.Text = summary;
+                dot.MouseLeave += (_,_) => RankHint.Text = hint;
                 dot.MouseLeftButtonUp+=(_,_)=>host.OpenJournal($"{row.At:yyyy-MM-dd} {Models.GameMod.GetModeName(row.Queue)}");
                 Curve.Children.Add(dot);
                 previous = new(x,y);

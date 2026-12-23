@@ -12,7 +12,8 @@ internal static partial class SocialLab
     internal sealed record Person(Note Note,List<Encounter> History,List<Encounter> Duos,string[] Names,
         DateTime[] Dates,string[] Pairs,int Allies,int Enemies)
     {
-        internal string Details()
+        internal Pairing[] Suggestions { get; } = Pairing.Find(Duos);
+        internal string Details(Report report)
         {
             var changes = new List<string>();
             string? oldName = null;
@@ -23,13 +24,14 @@ internal static partial class SocialLab
                 changes.Add($"{e.Game.At:yyyy-MM-dd}  {current}");
                 oldName = current;
             }
-            var lines = new List<string>
-            {
+            List<string> lines =
+            [
                 $"{Note.Name}   ·   同队 {Allies} 场   对手 {Enemies} 场",
+                ..Relationship(this,report), "",
                 $"双排 {Duos.Count} 场 {Duos.Count(e => e.Game.Win)} 胜，共 {Dates.Length} 天",
                 string.Join("  ",Dates.Select(day => day.ToString("yyyy-MM-dd"))),
                 "", "双排组合  ·  我的英雄在前"
-            };
+            ];
             lines.AddRange(Pairs.Length == 0 ? ["暂无确认组合"] : Pairs);
             lines.AddRange(["","历史昵称  ·  本地战绩观察日期"]);
             lines.AddRange(changes.Count == 0 ? ["暂无记录"] : changes.AsEnumerable().Reverse());
@@ -38,13 +40,18 @@ internal static partial class SocialLab
             return string.Join("\r\n",lines);
         }
     }
-    internal sealed record Report(List<Game> Solo,List<Game> Duo,int Unknown,List<Person> People);
+    internal sealed record Report(List<Game> Solo,List<Game> Duo,int Unknown,List<Person> People,DateTime Through=default);
 
     internal static ArchiveData Show(FormMain owner,Archive archive,Profile profile,ArchiveData data)
     {
-        using var window = new SocialLabWindow(owner.NightMode,Screen.FromControl(owner).WorkingArea,profile.Label);
+        using var window = new SocialLabWindow(owner.NightMode,Screen.FromControl(owner).WorkingArea,profile.Label,profile);
+        bool live = owner.Live(profile);
+        using var timer = new System.Windows.Forms.Timer { Interval = 500 };
+        timer.Tick += (_,_) => { if (live && !owner.Live(profile)) window.Close(); };
+        timer.Start();
         window.SaveRequested += note =>
         {
+            if (live && !owner.Live(profile)) return;
             try
             {
                 archive.Write(profile,note:note);
@@ -58,18 +65,29 @@ internal static partial class SocialLab
                 League.Controls.Notice.Show(window,"未能保存分组和提醒，请检查本地档案。");
             }
         };
-        window.OpenGame += game => Review.Show(owner,game,data.Games,false,archive,profile);
+        window.OpenGame += game =>
+        {
+            if (!live || owner.Live(profile))
+                Review.Show(owner,game,Owned(data,profile).ToList(),false,archive,profile);
+        };
         window.Shown += (_,_) => window.Present(data);
         window.ShowDialog(owner);
         return data;
     }
-    internal static Report Analyze(ArchiveData data)
+    private static IEnumerable<Game> Owned(ArchiveData data, Profile profile) => data.Games.Where(g =>
+        !Game.Known(g.OwnerId) || profile.Key.EndsWith("/" + g.OwnerId,StringComparison.Ordinal));
+
+    internal static Report Analyze(ArchiveData data,Profile? profile=null)
     {
         var encounters = new Dictionary<string,List<Encounter>>();
         List<Game> solo = [], duo = [];
         int unknown = 0;
-        foreach (var game in data.Games.Where(g => g.Id > 0).DistinctBy(g => g.Id)
-                     .OrderByDescending(g => g.At).ThenByDescending(g => g.Id))
+        var source = profile == null ? data.Games : Owned(data,profile);
+        if (profile == null && source.Select(g => g.OwnerId).Where(Game.Known).Distinct().Skip(1).Any())
+            return new([],[],0,[]);
+        var games = source.Where(g => g.Id > 0).DistinctBy(g => g.Id)
+            .OrderByDescending(g => g.At).ThenByDescending(g => g.Id).ToArray();
+        foreach (var game in games)
         {
             var peers = game.Peers.Where(p => Game.Known(p.Id) && p.Id != game.OwnerId).DistinctBy(p => p.Id).ToArray();
             Peer? partner = null;
@@ -77,7 +95,12 @@ internal static partial class SocialLab
             {
                 var allies = peers.Where(p => p.Ally).ToArray();
                 var confirmed = allies.Where(p => p.Party == true).ToArray();
-                if (allies.Length == 4 && allies.All(p => p.Party == false))
+                var conflict = game.Peers.Any(p => p.Party == true &&
+                    (!p.Ally || !Game.Known(p.Id) || p.Id == game.OwnerId)) ||
+                    game.Peers.Where(p => Game.Known(p.Id)).GroupBy(p => p.Id)
+                        .Any(g => g.Any(p => p.Ally != g.First().Ally || p.Party != g.First().Party));
+                if (conflict) unknown++;
+                else if (allies.Length == 4 && allies.All(p => p.Party == false))
                     solo.Add(game);
                 else if (confirmed.Length == 1 && allies.Length <= 4)
                 {
@@ -102,13 +125,14 @@ internal static partial class SocialLab
             if (names.Length > 0) note = note with { Name=names[0] };
             if (string.IsNullOrWhiteSpace(note.Name)) note = note with { Name="未命名" };
             var pairs = history.Where(e => e.Duo).ToList();
-            var dates = pairs.Select(e => e.Game.At.Date).Distinct().ToArray();
+            var dates = pairs.Select(e => e.Game.At.Date).Where(d => d != default).Distinct().ToArray();
             var combos = pairs.GroupBy(e => (Mine:e.Game.Hero,Partner:e.Peer.Hero)).OrderByDescending(g => g.Count())
                 .Select(g => $"{g.Key.Mine} + {g.Key.Partner}    {g.Count()} 场 {g.Count(e => e.Game.Win)} 胜").ToArray();
             int allies = history.Count(e => e.Peer.Ally);
             people.Add(new(note,history,pairs,names,dates,combos,allies,history.Count-allies));
         }
         return new(solo,duo,unknown,people.OrderByDescending(p => p.Duos.Count)
-            .ThenByDescending(p => p.History.Count).ThenByDescending(p => p.History.FirstOrDefault()?.Game.At).ToList());
+            .ThenByDescending(p => p.History.Count).ThenByDescending(p => p.History.FirstOrDefault()?.Game.At).ToList(),
+            games.FirstOrDefault()?.At ?? default);
     }
 }

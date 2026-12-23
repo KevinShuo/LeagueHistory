@@ -130,16 +130,29 @@ internal sealed partial class Archive
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
+        using var upsert = db.CreateCommand();
+        upsert.Transaction = tx;
+        upsert.CommandText = "INSERT OR REPLACE INTO records VALUES ($p,$k,$i,$v)";
+        upsert.Parameters.AddWithValue("$p",profile.Key);
+        var kindArg = upsert.Parameters.Add("$k",SqliteType.Text);
+        var idArg = upsert.Parameters.Add("$i",SqliteType.Text);
+        var payload = upsert.Parameters.Add("$v",SqliteType.Text);
         void Put(string kind, string id, object? data)
         {
+            if (data != null)
+            {
+                kindArg.Value = kind;
+                idArg.Value = id;
+                payload.Value = JsonConvert.SerializeObject(data);
+                upsert.ExecuteNonQuery();
+                return;
+            }
             using var sql = db.CreateCommand();
             sql.Transaction = tx;
-            sql.CommandText = data == null ? "DELETE FROM records WHERE owner=$p AND kind=$k AND id=$i" :
-                "INSERT OR REPLACE INTO records VALUES ($p,$k,$i,$v)";
+            sql.CommandText = "DELETE FROM records WHERE owner=$p AND kind=$k AND id=$i";
             sql.Parameters.AddWithValue("$p", profile.Key);
             sql.Parameters.AddWithValue("$k", kind);
             sql.Parameters.AddWithValue("$i", id);
-            if (data != null) sql.Parameters.AddWithValue("$v", JsonConvert.SerializeObject(data));
             sql.ExecuteNonQuery();
         }
         Put("profile", "", profile);

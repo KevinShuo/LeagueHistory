@@ -61,6 +61,19 @@ internal readonly record struct DraftCalibration(int High, int HighWins, int Low
 
 internal sealed record DraftBacktest(DraftTrial[] Trials, DraftCalibration Experience, DraftCalibration Performance)
 {
+    // Audit only decisions whose ordering actually changed after learning from earlier games.
+    internal string Audit
+    {
+        get
+        {
+            var changed = Trials.Where(t => t.First != t.Baseline).ToArray();
+            if (changed.Length == 0) return "自适应尚未改变首选。仅用开局前已结束的历史记录校准。";
+            var newPick = changed.Count(t => t.Matched);
+            var oldPick = changed.Count(t => t.Baseline == t.Actual);
+            return $"首选变化 {changed.Length} 局    实选与自适应一致 {newPick} 局    与稳健一致 {oldPick} 局    两者都未选 {changed.Length-newPick-oldPick} 局";
+        }
+    }
+
     internal static DraftBacktest Run(DraftObservation[] samples)
     {
         var valid = samples.Where(g => g.At != default && g.Seconds is >= 300 and <= 21600)
